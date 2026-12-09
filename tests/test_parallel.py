@@ -1,3 +1,4 @@
+import signal
 import subprocess
 import sys
 import threading
@@ -171,6 +172,7 @@ class TestWorkerHandleProtocol:
         assert returncode == 0
         assert stdout
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="Process groups use POSIX signals")
     def test_worker_handle_kill_process_group(self, monkeypatch):
         class _FakePopen:
             def __init__(self):
@@ -186,14 +188,15 @@ class TestWorkerHandleProtocol:
             calls["pid"] = pid
             return 777
 
-        def _fake_killpg(pgid: int, _sig: int) -> None:
+        def _fake_killpg(pgid: int, sig: int) -> None:
             calls["pgid"] = pgid
+            calls["signal"] = sig
 
         monkeypatch.setattr("millstone.runtime.parallel.os.getpgid", _fake_getpgid)
         monkeypatch.setattr("millstone.runtime.parallel.os.killpg", _fake_killpg)
 
         handle.kill()
-        assert calls == {"pid": 444, "pgid": 777}
+        assert calls == {"pid": 444, "pgid": 777, "signal": signal.SIGKILL}
 
 
 class TestParallelOrchestratorAnalyzeTasks:

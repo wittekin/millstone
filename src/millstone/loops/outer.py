@@ -499,20 +499,31 @@ class OuterLoopManager:
         # 3. TODO/FIXME/HACK comments
         try:
             result = subprocess.run(
-                ["grep", "-rn", "-E", r"(TODO|FIXME|HACK|XXX):", "."],
+                [
+                    "git",
+                    "grep",
+                    "--untracked",
+                    "--exclude-standard",
+                    "-n",
+                    "-I",
+                    "-E",
+                    r"(TODO|FIXME|HACK|XXX):",
+                    "--",
+                    ".",
+                ],
                 capture_output=True,
                 text=True,
                 timeout=30,
                 cwd=self.repo_dir,
             )
             for line in result.stdout.strip().split("\n")[:50]:  # Limit to 50
-                if line and not line.startswith("./.git"):
-                    # Parse format: ./file.py:123:# TODO: description
+                if line:
+                    # Parse format: file.py:123:# TODO: description
                     parts = line.split(":", 2)
                     if len(parts) >= 3:
                         signals["todo_comments"].append(
                             {
-                                "file": parts[0].lstrip("./"),
+                                "file": parts[0].removeprefix("./"),
                                 "line": int(parts[1]) if parts[1].isdigit() else 0,
                                 "text": parts[2].strip()[:100],  # Truncate long comments
                             }

@@ -2352,7 +2352,9 @@ class TestTasklistFlag:
             assert "{{TASKLIST_PATH}}" not in prompt
             assert "{{TASKLIST_READ_INSTRUCTIONS}}" not in prompt
             assert "{{TASKLIST_COMPLETE_INSTRUCTIONS}}" not in prompt
-            assert "my/custom/tasklist.md" in prompt
+            tasklist = tmp_path / "my/custom/tasklist.md"
+            assert f"Read tasks from `{tasklist}`" in prompt
+            assert f"Mark exactly this one task complete in `{tasklist}`" in prompt
         finally:
             orch.cleanup()
 
@@ -2487,7 +2489,7 @@ class TestTasklistFlag:
         try:
             prompt = orch.get_review_prompt(builder_output="Task done.")
             assert "{{TASKLIST_READ_INSTRUCTIONS}}" not in prompt
-            assert "another/path.md" in prompt
+            assert f"Read tasks from `{temp_repo / 'another/path.md'}`" in prompt
             assert "Output: Task done." in prompt
         finally:
             orch.cleanup()
@@ -2514,7 +2516,7 @@ class TestTasklistFlag:
             prompt = orch.get_review_prompt(builder_output="done", git_diff="diff here")
             assert "{{TASKLIST_READ_INSTRUCTIONS}}" not in prompt
             assert "{{TASKLIST_PATH}}" not in prompt
-            assert "path/to/tasks.md" in prompt
+            assert f"Read tasks from `{temp_repo / 'path/to/tasks.md'}`" in prompt
         finally:
             orch.cleanup()
 
@@ -2632,7 +2634,7 @@ class TestTasklistFlag:
         try:
             prompt = orch.get_task_prompt()
             assert "{{TASKLIST_UPDATE_INSTRUCTIONS}}" not in prompt
-            assert "my/tasks.md" in prompt
+            assert f"Edit the existing tasks in `{tmp_path / 'my/tasks.md'}` in place" in prompt
         finally:
             orch.cleanup()
 
@@ -2923,7 +2925,9 @@ class TestPreflightChecks:
                 mock_run.side_effect = run_side_effect
                 with pytest.raises(PreflightError) as exc_info:
                     orch.preflight_checks()
-                assert "custom/path/tasks.md" in str(exc_info.value)
+                assert f"Tasklist file not found: {temp_repo / 'custom/path/tasks.md'}" in str(
+                    exc_info.value
+                )
         finally:
             orch.cleanup()
 
@@ -3039,7 +3043,10 @@ class TestWorktreeRunDelegation:
 
         orch = Orchestrator(parallel_enabled=True)
         try:
-            with patch("millstone.runtime.parallel.ParallelOrchestrator") as mock_po:
+            with (
+                patch("millstone.runtime.orchestrator.sys.platform", "linux"),
+                patch("millstone.runtime.parallel.ParallelOrchestrator") as mock_po,
+            ):
                 mock_po.return_value.run.return_value = 0
                 assert orch.run() == 0
                 mock_po.assert_called_once()
@@ -3055,6 +3062,19 @@ class TestWorktreeRunDelegation:
             with patch.object(orch, "run_dry_run", return_value=0) as mock_dry:
                 assert orch.run() == 0
                 mock_dry.assert_called_once()
+        finally:
+            orch.cleanup()
+
+    def test_windows_cannot_start_parallel_execution(self, temp_repo):
+        orch = Orchestrator(parallel_enabled=True)
+        try:
+            with (
+                patch("millstone.runtime.orchestrator.sys.platform", "win32"),
+                patch("millstone.runtime.parallel.ParallelOrchestrator") as parallel,
+                pytest.raises(PreflightError, match="requires a POSIX platform"),
+            ):
+                orch.run()
+            parallel.assert_not_called()
         finally:
             orch.cleanup()
 
@@ -3645,8 +3665,9 @@ class TestCompactThreshold:
         try:
             prompt = orch.get_compact_prompt()
             assert "{{TASKLIST_REWRITE_INSTRUCTIONS}}" not in prompt
-            assert "Write the entire compacted content back to" in prompt
-            assert "my/tasks.md" in prompt
+            assert (
+                f"Write the entire compacted content back to `{tmp_path / 'my/tasks.md'}`" in prompt
+            )
         finally:
             orch.cleanup()
 
@@ -8807,22 +8828,19 @@ class TestHardSignals:
             orch.cleanup()
 
     def test_collect_hard_signals_finds_todo_comments(self, temp_repo):
-        """collect_hard_signals finds TODO/FIXME/HACK comments in codebase."""
+        """The scan includes untracked source and respects Git ignore rules."""
+        (temp_repo / "test_todos.py").write_text("# TODO: fix this\n# FIXME: broken\n")
+        (temp_repo / ".millstone" / "ignored.py").write_text("# TODO: ignore generated files\n")
+        (temp_repo / ".notes").write_text("# HACK: preserve the dotfile name\n")
         orch = Orchestrator()
         try:
-            # Create a file with TODO comments
-            test_file = temp_repo / "test_todos.py"
-            test_file.write_text("# TODO: fix this\n# FIXME: broken\n")
-
-            signals = orch.collect_hard_signals()
-
-            # Should find our TODO comments
-            todo_files = [t["file"] for t in signals["todo_comments"]]
-            assert any("test_todos.py" in f for f in todo_files)
+            assert orch.collect_hard_signals()["todo_comments"] == [
+                {"file": ".notes", "line": 1, "text": "# HACK: preserve the dotfile name"},
+                {"file": "test_todos.py", "line": 1, "text": "# TODO: fix this"},
+                {"file": "test_todos.py", "line": 2, "text": "# FIXME: broken"},
+            ]
         finally:
             orch.cleanup()
-            if test_file.exists():
-                test_file.unlink()
 
     def test_format_signals_for_prompt_empty(self, temp_repo):
         """_format_signals_for_prompt handles empty signals."""
@@ -17670,9 +17688,9 @@ class TestPrintFailureSummary:
     def test_includes_log_path(self, temp_repo, capsys):
         orch = Orchestrator(task="test", quiet=False)
         try:
+            capsys.readouterr()  # Discard the startup header, which also prints the log path.
             orch._print_failure_summary("test", None, None)
-            out = capsys.readouterr().out
-            assert ".millstone/runs/" in out
+            assert f"Log: {orch.log_file}" in capsys.readouterr().out.splitlines()
         finally:
             orch.cleanup()
 

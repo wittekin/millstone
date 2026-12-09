@@ -756,7 +756,7 @@ class TestEvalOnCommit:
         import json
 
         orch = Orchestrator(
-            eval_scripts=["python -c 'import sys; sys.exit(0)'"],
+            eval_scripts=[f'"{sys.executable}" -c "pass"'],
             task_constraints={
                 "require_tests": False,
                 "require_criteria": False,
@@ -790,7 +790,9 @@ class TestEvalOnCommit:
             f"Expected custom script exit_code 0; got {custom[0]['exit_code']}"
         )
 
-    def test_eval_on_commit_regression_halts(self, temp_repo: Path, stub_cli: StubCli) -> None:
+    def test_eval_on_commit_regression_halts(
+        self, temp_repo: Path, stub_cli: StubCli, capsys
+    ) -> None:
         """Part 2: eval_on_commit=True exits 1 when post-commit eval introduces new failures.
 
         The baseline is captured before the builder runs (no tests exist yet).
@@ -798,10 +800,7 @@ class TestEvalOnCommit:
         The builder commits everything. The post-commit eval detects a new test
         failure and halts with exit 1.
 
-        eval_scripts=["python -c 'import sys; sys.exit(1)'"] is included as
-        configured; because the script fails in both baseline and post-commit evals
-        it does not trigger a regression on its own. The exit 1 observable behavior
-        comes from the new pytest failure detected by _run_eval_on_commit.
+        A passing custom eval script isolates the new pytest failure.
         """
 
         def _write_failing_test(repo: Path) -> None:
@@ -826,7 +825,7 @@ class TestEvalOnCommit:
         orch = Orchestrator(
             eval_on_commit=True,
             auto_rollback=True,  # avoid interactive stdin prompt during test
-            eval_scripts=["python -c 'import sys; sys.exit(1)'"],
+            eval_scripts=[f'"{sys.executable}" -c "pass"'],
             max_tasks=1,
             task_constraints={
                 "require_tests": False,
@@ -842,6 +841,9 @@ class TestEvalOnCommit:
             orch.cleanup()
 
         assert exit_code == 1, f"Expected exit 1 (eval regression halts the run), got {exit_code}"
+        assert "New test failures:\n  - tests/test_regression.py::test_always_fails" in (
+            capsys.readouterr().out
+        )
 
     def test_eval_on_commit_passing_does_not_halt(self, temp_repo: Path, stub_cli: StubCli) -> None:
         """Part 3: eval_on_commit=True exits 0 when post-commit eval passes.
@@ -863,7 +865,7 @@ class TestEvalOnCommit:
         orch = Orchestrator(
             eval_on_commit=True,
             auto_rollback=True,
-            eval_scripts=["python -c 'import sys; sys.exit(0)'"],
+            eval_scripts=[f'"{sys.executable}" -c "pass"'],
             max_tasks=1,
             task_constraints={
                 "require_tests": False,

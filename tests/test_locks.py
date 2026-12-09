@@ -1,4 +1,5 @@
 import multiprocessing
+import sys
 from pathlib import Path
 
 import pytest
@@ -16,12 +17,16 @@ def _hold_lock(path: str, ready: multiprocessing.Event, release: multiprocessing
         lock.release()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Advisory file locking uses POSIX fcntl")
 class TestAdvisoryLock:
     def test_lock_acquire_release(self, tmp_path):
         lock_path = tmp_path / "locks" / "git.lock"
         lock = AdvisoryLock(lock_path, timeout=0.5)
         lock.acquire()
-        lock.release()
+        try:
+            assert lock_path.is_file()
+        finally:
+            lock.release()
         # Idempotent release
         lock.release()
 
@@ -53,6 +58,7 @@ class TestAdvisoryLock:
             proc.join(timeout=2.0)
             if proc.is_alive():
                 proc.kill()
+                proc.join()
 
     def test_lock_creates_parent_dirs(self, tmp_path):
         lock_path = tmp_path / "nested" / "locks" / "git.lock"
