@@ -44,6 +44,7 @@ from millstone.config import (
     STATE_FILE_NAME,
     # Constants
     WORK_DIR_NAME,
+    PolicyConfigError,
     detect_project_type,
     get_default_commands,
     load_config,
@@ -4742,6 +4743,9 @@ class Orchestrator:
         # Worktree control plane: must run before dry-run handling so it can
         # provide its own dry-run behavior (worktree layout plan).
         if self.parallel_enabled:
+            if sys.platform == "win32" and not self.dry_run:
+                raise PreflightError("Parallel worktree execution requires a POSIX platform.")
+
             from millstone.runtime.parallel import ParallelOrchestrator
 
             return ParallelOrchestrator(self).run()
@@ -5041,6 +5045,14 @@ class Orchestrator:
 
 
 def main():
+    try:
+        _main()
+    except PolicyConfigError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+
+def _main():
     # Load config file first (if it exists) to use as defaults
     config = load_config()
     max_cycles_flag_provided = any(
@@ -5440,10 +5452,9 @@ Remote backlog scoping (Jira / Linear / GitHub):
         "--continue",
         dest="continue_run",
         action="store_true",
-        help="Resume from saved state after a halt. Handles two cases: (1) inner-loop halts "
-        "due to LoC threshold or sensitive file detection — resumes the paused task without "
-        "re-running mechanical checks; (2) outer-loop interruptions — resumes an interrupted "
-        "analyze/design/plan cycle from the last completed stage (e.g. if design finished but "
+        help="Resume a task paused by a line-count or sensitive-file check without rerunning "
+        "mechanical checks. Also resumes an interrupted analyze/design/plan cycle from the "
+        "last completed stage (e.g. if design finished but "
         "planning was interrupted, --continue picks up at the plan step). State is stored in "
         ".millstone/state.json and cleared after successful completion.",
     )
@@ -5648,7 +5659,7 @@ Remote backlog scoping (Jira / Linear / GitHub):
     parser.add_argument(
         "--cycle",
         action="store_true",
-        help="Run the full autonomous cycle: analyze → design → plan → build → eval. "
+        help="Run the full autonomous cycle from analysis through design, planning, build, and eval. "
         "If there are pending tasks in the tasklist, skips straight to executing them. "
         "If no pending tasks, runs analysis to find opportunities, designs a solution "
         "for the top High Priority opportunity, breaks it into tasks, then executes. "

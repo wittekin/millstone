@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 import textwrap
@@ -199,8 +200,10 @@ def _help_output() -> str:
         [sys.executable, "-m", "millstone.runtime.orchestrator", "--help"],
         capture_output=True,
         text=True,
+        encoding="ascii",
+        env={**os.environ, "PYTHONIOENCODING": "ascii"},
     )
-    # argparse prints help to stdout and exits 0
+    assert result.returncode == 0, result.stderr
     return result.stdout
 
 

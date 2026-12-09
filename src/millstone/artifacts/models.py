@@ -180,7 +180,7 @@ class EvidenceRecord:
     """Normalized evidence artifact produced at a loop gate boundary.
 
     Fields:
-        evidence_id:     Stable identifier, format "<timestamp>-<kind>[-<slug>]".
+        evidence_id:     Stable identifier, format "<timestamp>_<uuid>-<kind>[-<slug>]".
         kind:            Which loop boundary produced this record.
         timestamp:       ISO 8601 UTC timestamp of emission.
         outcome:         Human-readable outcome token.

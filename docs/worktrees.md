@@ -9,7 +9,7 @@ Use worktrees mode to run independent tasklist items in parallel with isolated c
 - Integrates completed task branches through a serialized `millstone/integration` queue.
 - Lands passing integration commits to your base branch.
 
-Sequential mode is still the default. Worktrees mode is opt-in.
+Sequential mode is the default. Worktree execution requires a POSIX platform for file locking and worker process groups. The worktree dry run is available on Windows.
 
 ## Quick start
 

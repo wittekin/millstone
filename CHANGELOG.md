@@ -6,6 +6,12 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+### Security
+- Reject unreadable or invalid repository policy files. Install the TOML parser needed to enforce repository policies on Python 3.10.
+- Refresh vulnerable locked dependencies and audit all extras in CI. Remove Requests from the runtime install and keep it in the test extra for the Linear smoke tests.
+- Require setuptools 84.1.0 or later for source builds.
+- Keep evidence records for the same task from overwriting each other when they share a timestamp.
+
 ## [0.6.11] - 2026-04-26
 
 ### Fixed

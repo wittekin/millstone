@@ -16,6 +16,7 @@ import json
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 from millstone.artifacts.models import EvidenceKind, EvidenceRecord
 
@@ -33,16 +34,16 @@ def _now_utc() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
 
-def _timestamp_file() -> str:
-    # Microsecond resolution eliminates same-second ID collisions.
-    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
+def _evidence_id_prefix() -> str:
+    timestamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
+    return f"{timestamp}_{uuid4().hex}"
 
 
 class EvidenceStore:
     """Writes and reads EvidenceRecord artifacts under <work_dir>/evidence/.
 
     Each record is stored as a single JSON file named:
-        <YYYYMMDD_HHMMSS_ffffff>-<kind>[-<work_item_slug>].json
+        <YYYYMMDD_HHMMSS_ffffff>_<uuid>-<kind>[-<work_item_slug>].json
 
     The store creates the evidence directory on first write.
     """
@@ -127,11 +128,10 @@ def make_review_evidence(
                       Falls back to a slug derived from task_text when absent,
                       ensuring review and eval evidence share the same ID.
     """
-    ts = _timestamp_file()
     slug = _slug(task_text)
     canonical_id = work_item_id or slug
     return EvidenceRecord(
-        evidence_id=f"{ts}-review-{_slug(canonical_id)}",
+        evidence_id=f"{_evidence_id_prefix()}-review-{_slug(canonical_id)}",
         kind=EvidenceKind.review,
         timestamp=_now_utc(),
         outcome=outcome,
@@ -154,14 +154,13 @@ def make_eval_evidence(
     capability_tier: str | None = None,
 ) -> EvidenceRecord:
     """Construct an eval EvidenceRecord from run_eval output."""
-    ts = _timestamp_file()
     passed = eval_result.get("_passed", False)
     outcome = "passed" if passed else "failed"
     ref = work_item_id or (eval_result.get("git_head") or "unknown")[:12]
     slug = _slug(ref)
     tests = eval_result.get("tests", {})
     return EvidenceRecord(
-        evidence_id=f"{ts}-eval-{slug}",
+        evidence_id=f"{_evidence_id_prefix()}-eval-{slug}",
         kind=EvidenceKind.eval,
         timestamp=_now_utc(),
         outcome=outcome,
@@ -186,11 +185,10 @@ def make_design_review_evidence(
     capability_tier: str | None = None,
 ) -> EvidenceRecord:
     """Construct a design_review EvidenceRecord from review_design output."""
-    ts = _timestamp_file()
     design_id = Path(design_path).stem
     slug = _slug(design_id)
     return EvidenceRecord(
-        evidence_id=f"{ts}-design-review-{slug}",
+        evidence_id=f"{_evidence_id_prefix()}-design-review-{slug}",
         kind=EvidenceKind.design_review,
         timestamp=_now_utc(),
         outcome=outcome.lower().replace(" ", "_"),
@@ -218,11 +216,10 @@ def evidence_from_effect_record(
     No emission sites exist yet; this utility is called by future effect
     provider call sites when concrete providers are implemented.
     """
-    ts = _timestamp_file()
     intent = effect_record.intent
     slug = _slug(intent.description)
     return EvidenceRecord(
-        evidence_id=f"{ts}-effect-{slug}",
+        evidence_id=f"{_evidence_id_prefix()}-effect-{slug}",
         kind=EvidenceKind.effect,
         timestamp=effect_record.timestamp,
         outcome=effect_record.status.value,

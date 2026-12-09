@@ -11,11 +11,15 @@ Thanks for contributing to millstone.
 ## Development Setup
 
 1. Fork and clone the repository.
-2. Create and activate a virtual environment.
-3. Install in editable mode with development dependencies:
+2. Install the locked development dependencies with uv. It creates `.venv` automatically.
 
 ```bash
-pip install -e .[dev]
+uv sync --locked --extra dev
+```
+
+Use Python 3.11 or later for development with Git hooks. Activate `.venv` before installing the hooks:
+
+```bash
 pre-commit install --hook-type pre-commit --hook-type pre-push
 ```
 
@@ -48,12 +52,10 @@ python -m millstone.devtools.local_ci
 This mirrors the highest-signal required CI checks locally: quality gates, unit tests,
 coverage, package build, docs build, and an isolated install smoke test.
 
-Run dependency security checks:
+Audit the locked dependencies, including optional extras, with uv 0.13.9 or later:
 
 ```bash
-pip install -e .[security]
-pip check
-pip-audit
+uv audit --locked
 ```
 
 ## Pull Request Guidelines

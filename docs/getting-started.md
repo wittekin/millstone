@@ -27,7 +27,7 @@ pip install -e .[test]
 pip install -e .[quality]
 
 # Dependency security audit only
-pip install -e .[security]
+pip install -e .[security]  # pip-audit (Python 3.11+)
 
 # Packaging/release checks only
 pip install -e .[release]

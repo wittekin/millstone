@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import os
 import shutil
-import stat
 import subprocess
+import sys
 import textwrap
 from pathlib import Path
 
@@ -392,9 +391,8 @@ class TestCommitTasklist:
     def test_commit_tasklist_cli_path(self, tmp_path: Path) -> None:
         """Part B: config.toml commit_tasklist=true drives docs/tasklist.md remap via main().
 
-        Invokes millstone as a CLI subprocess so main() performs the
-        config→tasklist path remap.  A stub 'claude' binary on PATH handles all
-        agent calls without hitting real APIs.
+        Invokes the CLI entry point in a subprocess so main() performs the
+        config→tasklist path remap. A Python script handles all Claude calls.
 
         Remap is proven by repo state, not by prompt parsing.  The stub builder
         always ticks docs/tasklist.md (the only git-tracked tasklist) but stages
@@ -449,28 +447,33 @@ class TestCommitTasklist:
             "# Tasks\n\n- [ ] Default task: should remain untouched\n"
         )
 
-        # Create stub 'claude' binary on a temp bin directory prepended to PATH.
-        bin_dir = tmp_path / "bin"
-        bin_dir.mkdir()
-        stub_binary = bin_dir / "claude"
-        stub_binary.write_text(_STUB_CLAUDE_SCRIPT)
-        stub_binary.chmod(stub_binary.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
+        stub = tmp_path / "claude_stub.py"
+        stub.write_text(_STUB_CLAUDE_SCRIPT, encoding="utf-8")
+        runner = textwrap.dedent("""\
+            import sys
+            from unittest.mock import patch
 
-        env = os.environ.copy()
-        env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+            from millstone.agent_providers.implementations import ClaudeProvider
+            from millstone.runtime.orchestrator import main
 
-        try:
-            result = subprocess.run(
-                ["millstone"],
-                cwd=repo_dir,
-                capture_output=True,
-                text=True,
-                env=env,
-            )
-        finally:
-            # env is a local copy; no parent-process PATH mutation to undo.
-            # bin_dir and repo_dir are cleaned up by pytest's tmp_path fixture.
-            pass
+            stub = [sys.executable, sys.argv.pop()]
+            build_command = ClaudeProvider.build_command
+
+            def stub_command(self, *args, **kwargs):
+                return [*stub, *build_command(self, *args, **kwargs)[1:]]
+
+            with (
+                patch.object(ClaudeProvider, "build_command", stub_command),
+                patch.object(ClaudeProvider, "version_command", return_value=[*stub, "--version"]),
+            ):
+                main()
+            """)
+        result = subprocess.run(
+            [sys.executable, "-c", runner, str(stub)],
+            cwd=repo_dir,
+            capture_output=True,
+            text=True,
+        )
 
         # (a) run exits successfully
         assert result.returncode == 0, (
@@ -753,7 +756,7 @@ class TestEvalOnCommit:
         import json
 
         orch = Orchestrator(
-            eval_scripts=["python -c 'import sys; sys.exit(0)'"],
+            eval_scripts=[f'"{sys.executable}" -c "pass"'],
             task_constraints={
                 "require_tests": False,
                 "require_criteria": False,
@@ -787,7 +790,9 @@ class TestEvalOnCommit:
             f"Expected custom script exit_code 0; got {custom[0]['exit_code']}"
         )
 
-    def test_eval_on_commit_regression_halts(self, temp_repo: Path, stub_cli: StubCli) -> None:
+    def test_eval_on_commit_regression_halts(
+        self, temp_repo: Path, stub_cli: StubCli, capsys
+    ) -> None:
         """Part 2: eval_on_commit=True exits 1 when post-commit eval introduces new failures.
 
         The baseline is captured before the builder runs (no tests exist yet).
@@ -795,10 +800,7 @@ class TestEvalOnCommit:
         The builder commits everything. The post-commit eval detects a new test
         failure and halts with exit 1.
 
-        eval_scripts=["python -c 'import sys; sys.exit(1)'"] is included as
-        configured; because the script fails in both baseline and post-commit evals
-        it does not trigger a regression on its own. The exit 1 observable behavior
-        comes from the new pytest failure detected by _run_eval_on_commit.
+        A passing custom eval script isolates the new pytest failure.
         """
 
         def _write_failing_test(repo: Path) -> None:
@@ -823,7 +825,7 @@ class TestEvalOnCommit:
         orch = Orchestrator(
             eval_on_commit=True,
             auto_rollback=True,  # avoid interactive stdin prompt during test
-            eval_scripts=["python -c 'import sys; sys.exit(1)'"],
+            eval_scripts=[f'"{sys.executable}" -c "pass"'],
             max_tasks=1,
             task_constraints={
                 "require_tests": False,
@@ -839,6 +841,9 @@ class TestEvalOnCommit:
             orch.cleanup()
 
         assert exit_code == 1, f"Expected exit 1 (eval regression halts the run), got {exit_code}"
+        assert "New test failures:\n  - tests/test_regression.py::test_always_fails" in (
+            capsys.readouterr().out
+        )
 
     def test_eval_on_commit_passing_does_not_halt(self, temp_repo: Path, stub_cli: StubCli) -> None:
         """Part 3: eval_on_commit=True exits 0 when post-commit eval passes.
@@ -860,7 +865,7 @@ class TestEvalOnCommit:
         orch = Orchestrator(
             eval_on_commit=True,
             auto_rollback=True,
-            eval_scripts=["python -c 'import sys; sys.exit(0)'"],
+            eval_scripts=[f'"{sys.executable}" -c "pass"'],
             max_tasks=1,
             task_constraints={
                 "require_tests": False,
