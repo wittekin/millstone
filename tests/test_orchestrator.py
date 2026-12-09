@@ -3447,14 +3447,13 @@ this is not valid toml [[[
                 return DummyTomliModule
             raise ImportError(module_name)
 
-        monkeypatch.setattr(importlib, "import_module", fake_import)
-        try:
-            config_module = importlib.reload(config_module)
-            config = config_module.load_config(temp_repo)
-            assert config["max_cycles"] == 11
-        finally:
-            monkeypatch.undo()
-            importlib.reload(config_module)
+        with monkeypatch.context() as imports:
+            imports.setattr(importlib, "import_module", fake_import)
+            parser = config_module._load_toml_library()
+        assert parser is DummyTomliModule
+
+        monkeypatch.setattr(config_module, "tomllib", parser)
+        assert config_module.load_config(temp_repo)["max_cycles"] == 11
 
     def test_orchestrator_uses_default_prompts_dir(self, temp_repo):
         """Orchestrator uses built-in prompts when prompts_dir not specified."""
