@@ -14,7 +14,7 @@ To make Antigravity the default, add this setting at the top level of `.millston
 cli = "antigravity"
 ```
 
-Select a model with `millstone --model <model>`. Run `agy models` to list available model names. If your shell cannot find an installation in a custom location, set `MILLSTONE_AGY_EXECUTABLE` to the full executable path.
+Use `--model-builder` with an Antigravity builder or `--model-reviewer` with an Antigravity reviewer. Run `agy models` to list the model IDs available to your account. If your shell cannot find an installation in a custom location, set `MILLSTONE_AGY_EXECUTABLE` to the full executable path.
 
 Millstone sends prompts over stdin, reads structured review and sanity-check results, and resumes each conversation by ID during fix cycles. Antigravity applies its own headless permissions. Workspace edits and Git commands need permission for any roles that perform them. [Headless permissions](https://antigravity.google/docs/cli/headless/#permissions-in-headless-mode)
 

@@ -741,6 +741,8 @@ class TestParallelOrchestratorPhase2:
             cli_reviewer="codex",
             cli_sanity="codex",
             cli_analyzer="codex",
+            model_builder="builder-model",
+            model_reviewer="reviewer-model",
         )
         po = ParallelOrchestrator(orch)
         cmd = po._worker_command("task text", temp_repo / ".millstone" / "worktrees" / "task-t1")
@@ -751,6 +753,8 @@ class TestParallelOrchestratorPhase2:
         assert cmd[cmd.index("--cli-builder") + 1] == "codex"
         assert "--cli-reviewer" in cmd
         assert cmd[cmd.index("--cli-reviewer") + 1] == "codex"
+        assert cmd[cmd.index("--model-builder") + 1] == "builder-model"
+        assert cmd[cmd.index("--model-reviewer") + 1] == "reviewer-model"
         assert "--cli-sanity" in cmd
         assert cmd[cmd.index("--cli-sanity") + 1] == "codex"
         assert "--cli-analyzer" in cmd

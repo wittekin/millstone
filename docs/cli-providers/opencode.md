@@ -43,7 +43,7 @@ cli_reviewer = "opencode"
 ## Notes
 
 - millstone invokes `opencode run <prompt> --format json -m <model>`, which runs OpenCode non-interactively and requests newline-delimited JSON event output for parsing.
-- The default model is `opencode/trinity-large-preview-free`. Pass `--model` to millstone to override: `millstone --model openai/gpt-5`.
+- Set `--model-builder` or `--model-reviewer` for the role that uses OpenCode. Millstone uses OpenCode's configured model when the role has no model override.
 - Structured output appends a JSON schema instruction to the prompt, since OpenCode does not natively support `--json-schema`.
 - Session resume uses `opencode run --session <session_id> <follow_up_prompt>`.
 
