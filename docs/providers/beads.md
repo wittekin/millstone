@@ -13,16 +13,17 @@ Backs millstone's tasklist and opportunity artifacts with the [beads](https://gi
 
 ## Configuration
 
+Set these options in `.millstone/config.toml`. Add the opportunity settings if you want Beads to store analysis results as well as tasks.
+
 ```toml
-[millstone]
 tasklist_provider    = "beads"
-opportunity_provider = "beads"
+opportunity_provider = "beads"      # optional
 
-[millstone.tasklist_provider_options]
+[tasklist_provider_options]
 label   = "millstone-task"          # optional; recommended to namespace artifacts
-bd_path = "/usr/local/bin/bd"        # optional; default uses $PATH lookup
+# bd_path = "/usr/local/bin/bd"      # example override; default uses $PATH lookup
 
-[millstone.opportunity_provider_options]
+[opportunity_provider_options]
 label   = "millstone-opportunity"    # default if omitted
 ```
 

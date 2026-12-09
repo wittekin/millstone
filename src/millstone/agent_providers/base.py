@@ -1,5 +1,6 @@
 """Abstract contracts for agent execution providers."""
 
+import os
 import subprocess
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -13,6 +14,7 @@ class CLIResult:
     returncode: int
     stdout: str
     stderr: str
+    session_id: str | None = None
 
 
 class CLIProvider(ABC):
@@ -49,6 +51,14 @@ class CLIProvider(ABC):
     def version_command(self) -> list[str]:
         """Command to check CLI version (for preflight checks)."""
 
+    def _find_executable(self) -> str | None:
+        """Return an explicit executable path when one is configured."""
+        return os.environ.get(f"MILLSTONE_{self.command.upper()}_EXECUTABLE")
+
+    def _launch_command(self, command: list[str]) -> list[str]:
+        executable = self._find_executable()
+        return [os.path.expanduser(executable), *command[1:]] if executable else command
+
     def run(
         self,
         prompt: str,
@@ -68,7 +78,7 @@ class CLIProvider(ABC):
             schema_work_dir=schema_work_dir,
         )
         result = subprocess.run(
-            cmd,
+            self._launch_command(cmd),
             capture_output=True,
             text=True,
             cwd=cwd,
@@ -90,7 +100,7 @@ class CLIProvider(ABC):
         """Check if this CLI is available and working."""
         try:
             result = subprocess.run(
-                self.version_command(),
+                self._launch_command(self.version_command()),
                 capture_output=True,
                 text=True,
             )

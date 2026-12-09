@@ -142,6 +142,17 @@ def is_empty_response(
     return bool(min_length and len(stripped) < min_length)
 
 
+def parse_json_object(output: str) -> dict:
+    """Read a JSON object from a CLI envelope or event."""
+    if not output.lstrip().startswith("{"):
+        return {}
+    try:
+        value = json.loads(output)
+    except json.JSONDecodeError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
 def extract_claude_result(output: str) -> str:
     """Extract the actual result from Claude Code's JSON wrapper.
 
@@ -164,35 +175,14 @@ def extract_claude_result(output: str) -> str:
         otherwise returns the original output unchanged. For structured
         output, returns the JSON-serialized structured_output.
     """
-    if not output:
-        return output
-
-    stripped = output.strip()
-
-    # Quick check - does it look like a JSON wrapper?
-    # Check for both compact and spaced JSON formats
-    if not (stripped.startswith('{"type":"result"') or stripped.startswith('{"type": "result"')):
-        return output
-
-    try:
-        data = json.loads(stripped)
-        if isinstance(data, dict) and data.get("type") == "result":
-            # Prefer structured_output when present (used with --json-schema).
-            # When Claude Code is invoked with --json-schema, it returns:
-            # - A text summary in "result" (human-friendly)
-            # - The actual structured data in "structured_output" (canonical)
-            # We must prefer structured_output to ensure downstream schema
-            # validation (is_empty_response) sees the actual JSON structure.
-            structured = data.get("structured_output")
-            if structured and isinstance(structured, dict):
-                return json.dumps(structured)
-            # Fall back to result field if no structured_output
-            result = data.get("result", "")
-            if result:
-                return result
-    except (json.JSONDecodeError, TypeError):
-        pass
-
+    data = parse_json_object(output) if output else {}
+    if data.get("type") == "result":
+        structured = data.get("structured_output")
+        if isinstance(structured, dict):
+            return json.dumps(structured)
+        result = data.get("result")
+        if isinstance(result, str) and result:
+            return result
     return output
 
 

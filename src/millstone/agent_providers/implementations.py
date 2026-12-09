@@ -4,10 +4,15 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
+import sys
 import time
+from functools import cached_property
+from pathlib import Path
 
 from millstone.agent_providers.base import CLIProvider, CLIResult
+from millstone.utils import parse_json_object
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +30,7 @@ class ClaudeProvider(CLIProvider):
 
     @property
     def install_instructions(self) -> str:
-        return "Install with: npm install -g @anthropic-ai/claude-code"
+        return "Install and sign in: https://code.claude.com/docs/en/quickstart"
 
     # Claude Code env vars that cause a spawned subprocess to hook back into the
     # parent session via SSE instead of running standalone (introduced ~2.1.50).
@@ -62,9 +67,10 @@ class ClaudeProvider(CLIProvider):
         )
         clean_env = {k: v for k, v in os.environ.items() if k not in self._PARENT_SESSION_VARS}
         result = subprocess.run(
-            cmd,
+            self._launch_command(cmd),
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             cwd=cwd,
             env=clean_env,
             stdin=subprocess.DEVNULL,
@@ -75,11 +81,14 @@ class ClaudeProvider(CLIProvider):
             output += "\n"
         output += result.stderr
 
+        envelope = parse_json_object(result.stdout)
+        session_id = envelope.get("session_id")
         return CLIResult(
             output=output,
             returncode=result.returncode,
             stdout=result.stdout,
             stderr=result.stderr,
+            session_id=session_id if isinstance(session_id, str) else None,
         )
 
     def build_command(
@@ -94,12 +103,12 @@ class ClaudeProvider(CLIProvider):
         """Build Claude Code CLI command.
 
         Claude Code uses:
-            claude -p <prompt> --dangerously-skip-permissions [--resume <id>] [--model <model>]
-            [--json-schema <schema>]
+            claude -p <prompt> --dangerously-skip-permissions --output-format json
+            [--resume <id>] [--model <model>] [--json-schema <schema>]
 
         For structured output, uses --json-schema with inline JSON schema.
         """
-        cmd = ["claude", "-p", prompt, "--dangerously-skip-permissions"]
+        cmd = ["claude", "-p", prompt, "--dangerously-skip-permissions", "--output-format", "json"]
         if resume:
             cmd.extend(["--resume", resume])
         if model:
@@ -107,13 +116,20 @@ class ClaudeProvider(CLIProvider):
         if output_schema:
             from millstone.policy.schemas import get_schema_json
 
-            cmd.extend(["--output-format", "json"])
             cmd.extend(["--json-schema", get_schema_json(output_schema)])
         return cmd
 
 
 class CodexProvider(CLIProvider):
     """Provider for Codex CLI (OpenAI)."""
+
+    # A fresh headless client has its own tools and sandbox provisioning.
+    _PARENT_SESSION_VARS = (
+        "CODEX_APP_TOOLS_PIPE_PATH",
+        "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
+        "CODEX_WINDOWS_REGISTERED_CORE",
+        "CODEX_WINDOWS_SANDBOX_PACKAGE_FAMILY",
+    )
 
     def __init__(self, *, yolo: bool = False):
         self.yolo = yolo
@@ -128,7 +144,67 @@ class CodexProvider(CLIProvider):
 
     @property
     def install_instructions(self) -> str:
-        return "Install with: npm install -g @openai/codex"
+        return "Install and sign in: https://learn.chatgpt.com/docs/codex/cli"
+
+    def _find_executable(self) -> str | None:
+        configured = super()._find_executable()
+        if configured:
+            return configured
+        desktop_runtime = os.environ.get("CODEX_APP_RUNTIME_CLI_PATH")
+        if desktop_runtime and Path(desktop_runtime).is_file():
+            return desktop_runtime
+        if sys.platform == "darwin" and not shutil.which(self.command):
+            for applications in (Path.home() / "Applications", Path("/Applications")):
+                installed = applications / "Codex.app" / "Contents" / "Resources" / "codex"
+                if installed.is_file():
+                    return str(installed)
+        return None
+
+    def _launch_command(self, command: list[str]) -> list[str]:
+        launch = super()._launch_command(command)
+        if sys.platform != "win32" or launch[0] != self.command:
+            return launch
+        if executable := shutil.which("codex.exe"):
+            return [executable, *command[1:]]
+        if shim := shutil.which("codex.cmd"):
+            npm_dir = Path(shim).parent
+            entry = npm_dir / "node_modules" / "@openai" / "codex" / "bin" / "codex.js"
+            local_node = npm_dir / "node.exe"
+            node = str(local_node) if local_node.is_file() else shutil.which("node.exe")
+            if node and entry.is_file():
+                return [node, str(entry), *command[1:]]
+        if executable := self._windows_desktop_executable:
+            return [executable, *command[1:]]
+        return launch
+
+    @cached_property
+    def _windows_desktop_executable(self) -> str | None:
+        """Find the app's bundled CLI when it is outside the shell's PATH."""
+        try:
+            result = subprocess.run(
+                [
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
+                    "(Get-AppxPackage -Name OpenAI.Codex).InstallLocation",
+                ],
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if result.returncode == 0:
+            for location in result.stdout.splitlines():
+                root = Path(location.strip())
+                if root.is_absolute():
+                    executable = root / "app" / "resources" / "codex.exe"
+                    if executable.is_file():
+                        return str(executable)
+        return None
 
     def version_command(self) -> list[str]:
         return ["codex", "--version"]
@@ -141,32 +217,17 @@ class CodexProvider(CLIProvider):
         model: str | None = None,
         output_schema: str | None = None,
         schema_work_dir: str | None = None,
+        workspace_write: bool = False,
     ) -> list[str]:
-        """Build Codex CLI command.
-
-        Codex uses:
-            codex exec - [--yolo] [--model <model>] [--output-schema <path>]
-
-        The prompt is always passed via stdin (using the '-' sentinel) to avoid
-        hitting the OS execve argument-size limit (E2BIG / errno 7) on large
-        review prompts.  The caller's run() method must pass input=prompt to
-        subprocess.run when using this command.
-
-        For resume:
-            codex exec resume <session_id> [<follow_up_prompt>]
-
-        Note: --yolo bypasses approvals and sandboxing (equivalent to claude's
-        --dangerously-skip-permissions) and is opt-in via millstone config/CLI.
-        """
+        """Build a JSON event-stream command that reads the prompt from stdin."""
+        cmd = ["codex", "exec"]
+        if self.yolo:
+            cmd.append("--yolo")
+        elif workspace_write:
+            cmd.extend(["--sandbox", "workspace-write"])
         if resume:
-            # Resume an existing session
-            cmd = ["codex", "exec", "resume", resume]
-        else:
-            # New session — use '-' so codex reads the prompt from stdin.
-            cmd = ["codex", "exec", "-"]
-            if self.yolo:
-                cmd.append("--yolo")
-
+            cmd.extend(["resume", resume])
+        cmd.append("--json")
         if model:
             cmd.extend(["--model", model])
 
@@ -176,10 +237,7 @@ class CodexProvider(CLIProvider):
             schema_path = get_schema_path(output_schema, schema_work_dir)
             cmd.extend(["--output-schema", schema_path])
 
-        if resume and prompt:
-            # Keep positional follow-up prompts last so codex still parses flags.
-            cmd.append(prompt)
-
+        cmd.append("-")
         return cmd
 
     def run(
@@ -191,6 +249,7 @@ class CodexProvider(CLIProvider):
         cwd: str | None = None,
         output_schema: str | None = None,
         schema_work_dir: str | None = None,
+        workspace_write: bool = False,
     ) -> "CLIResult":
         """Run Codex with the prompt delivered via stdin.
 
@@ -204,25 +263,42 @@ class CodexProvider(CLIProvider):
             model=model,
             output_schema=output_schema,
             schema_work_dir=schema_work_dir,
+            workspace_write=workspace_write,
         )
         result = subprocess.run(
-            cmd,
-            input=prompt if not resume else None,
+            self._launch_command(cmd),
+            input=prompt,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             cwd=cwd,
+            env={k: v for k, v in os.environ.items() if k not in self._PARENT_SESSION_VARS},
         )
 
-        output = result.stdout
-        if result.stdout and result.stderr:
-            output += "\n"
-        output += result.stderr
+        session_id = None
+        messages = []
+        returncode = result.returncode
+        for line in result.stdout.splitlines():
+            event = parse_json_object(line)
+            if event.get("type") == "turn.failed":
+                returncode = returncode or 1
+            if event.get("type") == "thread.started" and isinstance(event.get("thread_id"), str):
+                session_id = event["thread_id"]
+            item = event.get("item")
+            if (
+                event.get("type") == "item.completed"
+                and isinstance(item, dict)
+                and item.get("type") == "agent_message"
+                and isinstance(item.get("text"), str)
+            ):
+                messages.append(item["text"])
 
         return CLIResult(
-            output=output,
-            returncode=result.returncode,
-            stdout=result.stdout,
+            output="\n".join(part for part in (result.stdout, result.stderr) if part),
+            returncode=returncode,
+            stdout=messages[-1] if messages and returncode == 0 else "",
             stderr=result.stderr,
+            session_id=session_id,
         )
 
 
@@ -318,7 +394,7 @@ class GeminiProvider(CLIProvider):
         result = None
         for attempt in range(1, self.RETRY_MAX_ATTEMPTS + 1):
             result = subprocess.run(
-                cmd,
+                self._launch_command(cmd),
                 capture_output=True,
                 text=True,
                 cwd=cwd,
@@ -528,7 +604,7 @@ class OpenCodeProvider(CLIProvider):
         )
 
         result = subprocess.run(
-            cmd,
+            self._launch_command(cmd),
             capture_output=True,
             text=True,
             cwd=cwd,

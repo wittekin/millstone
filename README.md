@@ -1,372 +1,91 @@
-<h1><img src="docs/assets/logo-wordmark.svg" alt="millstone logo" width="760" /></h1>
+# Millstone
 
-[![CI](https://github.com/wittekin/millstone/actions/workflows/ci.yml/badge.svg)](https://github.com/wittekin/millstone/actions/workflows/ci.yml)
-[![Quality](https://github.com/wittekin/millstone/actions/workflows/quality.yml/badge.svg)](https://github.com/wittekin/millstone/actions/workflows/quality.yml)
-[![Coverage](https://codecov.io/gh/wittekin/millstone/branch/main/graph/badge.svg)](https://codecov.io/gh/wittekin/millstone)
-[![Docs](https://github.com/wittekin/millstone/actions/workflows/docs.yml/badge.svg)](https://github.com/wittekin/millstone/actions/workflows/docs.yml)
-[![Release](https://github.com/wittekin/millstone/actions/workflows/release.yml/badge.svg)](https://github.com/wittekin/millstone/actions/workflows/release.yml)
-[![PyPI version](https://img.shields.io/pypi/v/millstone.svg?cacheSeconds=300)](https://pypi.org/project/millstone/)
-[![Python versions](https://img.shields.io/pypi/pyversions/millstone.svg?cacheSeconds=300)](https://pypi.org/project/millstone/)
-[![License](https://img.shields.io/pypi/l/millstone.svg?cacheSeconds=300)](https://github.com/wittekin/millstone/blob/main/LICENSE)
+Millstone runs coding agents in a build-and-review loop for your Git repository. A builder implements a task, a reviewer checks the changes, and Millstone sends feedback back to the builder for revisions. When review and the configured checks pass, Millstone commits the changes.
 
-Coding agents produce dramatically better results when they plan before they code, and when their output is reviewed by a second agent — ideally from a different model provider. The catch: manually running that cycle (design → review → revise → approve → plan → review → revise → implement → review → revise → commit) across multiple agents is extremely time-consuming.
+Coding agents produce dramatically better results when they plan before they code, and when their output is reviewed by a second agent, ideally from a different model provider. Millstone automates that loop, from planning through review.
 
-`millstone` automates that end to end. It wraps any combination of coding CLIs (Claude Code, Codex, Gemini, OpenCode) in a deterministic build-review loop: one agent authors, a second reviews, feedback cycles until the reviewer approves, then the change is committed. The same loop governs designs, plans, and code — with optional autonomous outer loops that discover opportunities, generate designs, and break them into tasks without human prompting.
+## Will it work with my setup?
 
-[Documentation](https://wittekin.github.io/millstone/) | [Getting Started](docs/getting-started.md) | [Meta Invoke](docs/prompts/execute.md) | [Contributing](CONTRIBUTING.md) | [Changelog](CHANGELOG.md)
-
-## Quick Start
-
-Before installing `millstone`, install and authenticate at least one supported coding agent CLI.
-See [Supported Agents](docs/cli-providers/index.md).
-
-```bash
-# 1) Install
-pipx install millstone
-
-# 2) Move into the repo you want to run on
-cd /path/to/your/project
-
-# 3) Recommended: give your coding agent an operator prompt
-# @docs/prompts/execute.md  (run a tasklist)
-# @docs/prompts/design.md   (design + plan a new feature)
-```
-
-Common pattern: hand millstone a short list of features and let it design, plan, and implement each one. Write them as a roadmap:
-
-```markdown
-<!-- docs/roadmap.md -->
-- [ ] Add a logout button to the header
-- [ ] Show toast notifications on form errors
-- [ ] Rate-limit the /api/search endpoint
-```
-
-Then run:
-
-```bash
-# Local roadmap file
-millstone --cycle --roadmap docs/roadmap.md
-```
-
-For each goal, millstone designs a solution, breaks it into atomic tasks, implements them through a build-review loop, and commits. The local roadmap path reads goals directly from the file; the remote path runs analysis to discover and select from provider-backed opportunities. Approval gates pause between stages for human review; add `--no-approve` for fully autonomous operation. When a run hits a high-risk task, eval regression, or critical remote effect, millstone now saves a decision gate in `.millstone/state.json` and resumes only through an explicit follow-up command instead of waiting on stdin.
-
-Other starting points:
-
-```bash
-# One task now (no setup required)
-millstone --task "add retry logic to API client"
-
-# Design, plan, and execute one objective end-to-end
-millstone --deliver "Add retry logic to API client"
-
-# Full autonomous loop — analyze codebase for improvements, then implement
-millstone --cycle
-
-# Existing local backlog file -> migrate once, then execute
-millstone --migrate-tasklist backlog.md && millstone
-
-# New app / fresh repo
-millstone --init
-millstone --deliver "Build a CLI app for release note generation"
-```
-
-`millstone` reads from `.millstone/tasklist.md` by default.
-
-## Highlights
-
-- Deterministic inner loop: `Builder -> Sanity -> Reviewer -> Sanity -> Fix -> Commit`.
-- Autonomous outer loops: `analyze`, `design`, `plan`, `cycle` — every authoring step is write/review gated.
-- `--max-cycles` governs both inner build-review iterations and outer-loop authoring loops.
-- `--required-approvals N` runs N independent reviewer rounds per task, each with up to `--max-cycles` fix loops.
-- Parallel execution via `git worktree` — run multiple tasks concurrently with isolated checkouts and a serialized merge queue.
-- Primary operating mode is coding-agent-invoked execution (`docs/prompts/execute.md`).
-- Built-in evaluation flow with result capture and regression comparison.
-- Multi-provider CLI routing per role (`claude`, `codex`, `gemini`, `opencode`).
-- Stateful runs with logs, evals, and recovery under `.millstone/`.
-
-## Usage Patterns
-
-| Goal | Command |
+| What you need | What Millstone supports |
 |---|---|
-| Coding agent mediated execution (recommended) | Give your coding agent `docs/prompts/execute.md` |
-| Execute next tasks from tasklist | `millstone` |
-| Limit to one task | `millstone -n 1` |
-| Run custom one-off task | `millstone --task "..."` |
-| Migrate an existing local backlog to tasklist format | `millstone --migrate-tasklist backlog.md` |
-| Design, plan, and execute one scoped objective | `millstone --deliver "..."` |
-| Claude code as author, codex as reviewer, one task, max of 6 write/review cycles | `millstone --cli claude --cli-reviewer codex -n 1 --max-cycles 6` |
-| Require two independent reviewer approvals per task | `millstone --required-approvals 2` |
-| Run 4 tasks in parallel (worktree mode) | `millstone --worktrees --concurrency 4` |
-| Dry-run prompt flow without invoking agents | `millstone --dry-run` |
-| Scan codebase for opportunities | `millstone --analyze` |
-| Generate a design doc | `millstone --design "Add caching layer"` |
-| Turn design into atomic tasks | `millstone --plan .millstone/designs/foo.md` |
-| Analyze through planning, stop before execute | `millstone --analyze --through plan` |
-| Design, plan, and execute from text | `millstone --design "Add caching" --through execute` |
-| Plan and execute from existing design | `millstone --plan .millstone/designs/foo.md --through execute` |
-| Execute roadmap goals without analyze | `millstone --cycle --roadmap docs/roadmap.md` |
-| Run autonomous cycle end-to-end | `millstone --cycle` |
-| Resume an interrupted run | `millstone --continue` |
-| Approve a saved high-risk task gate | `millstone --continue --approve-high-risk` |
-| Approve saved critical effect gates | `millstone --continue --approve-effects` |
-| Resolve a saved eval regression by rollback | `millstone --continue --on-eval-regression=rollback` |
-| Resolve a saved eval regression without rollback | `millstone --continue --on-eval-regression=ignore` |
+| **Coding agents** | Claude Code, Codex (standalone or bundled with ChatGPT Desktop), Google Antigravity, and OpenCode. Gemini CLI remains available for users with existing access. Use one agent for both roles or choose a different reviewer. [Agent setup](https://github.com/wittekin/millstone/blob/main/docs/cli-providers/index.md) |
+| **Tasks and tickets** | A one-off prompt, a local Markdown checklist (the default backlog), native `tk` tickets, Beads issues, or a shared backlog in GitHub Issues, Linear, or Jira. Shared trackers use your coding agent's Model Context Protocol (MCP) connection. [Task source setup](#choose-a-task-source) |
+| **Planning** | Design and plan before coding, stop after planning for human review, work through a roadmap, or discover improvements from the codebase. [Workflow examples](#choose-a-workflow) |
+| **Checks and control** | Preview prompts without launching an agent, require reviewer approvals, run project evaluations, and resume at saved approval gates. [Scope and controls](https://github.com/wittekin/millstone/blob/main/docs/architecture/scope.md) |
 
-## How It Works
+## Try a one-off task
 
-Inner loop (delivery):
-
-```text
-Builder -> Sanity Check -> Reviewer -> Sanity Check -> Fix Loop -> Commit
-```
-
-Outer loop (self-direction) — a composable pipeline of typed stages:
-
-```text
-Analyze -> Design -> Plan -> [Inner Loop] -> Eval -> (repeat)
-```
-
-Each stage transforms one artifact type into another (`Opportunity → Design → Worklist`).
-`--through` controls where the pipeline stops: `--analyze --through plan` runs analysis,
-design, and planning but skips execution. `--cycle` resolves which pipeline to build based
-on pending tasks, roadmap goals, or analysis results.
-
-Every authoring step (analyze, design, plan) is write/review gated: a reviewer agent checks
-the output and requests revisions until it approves or `--max-cycles` is exhausted.
-
-## Installation Options
+You'll need Python 3.10+, Git, and one supported coding agent CLI installed and authenticated for live runs. Run these commands from the Git repository you want to work on.
 
 ```bash
-# PyPI (recommended when release is available)
 pipx install millstone
-
-# GitHub latest
-pipx install git+https://github.com/wittekin/millstone.git
-
-# Contributor install
-pip install -e .[dev]
+millstone --cli codex --task "Add input validation to the API client" --dry-run
 ```
 
-Optional extras:
+The example selects Codex. Substitute `claude`, `antigravity`, or `opencode` for your CLI. Rerun without `--dry-run` to implement, review, and commit the task. You can set `cli = "codex"` in `.millstone/config.toml` to make that choice persistent. The default is Claude Code.
 
-```bash
-pip install -e .[test]      # pytest + coverage
-pip install -e .[quality]   # ruff + mypy
-pip install -e .[security]  # pip-audit (Python 3.11+)
-pip install -e .[release]   # build + twine
-pip install -e .[docs]      # mkdocs
-pip install -e .[dev]       # contributor setup: tests, quality, docs, build
-```
+With **ChatGPT Desktop**, sign in to ChatGPT, switch to Codex, and run the same command from your local project's terminal. Millstone can use the bundled Codex CLI and the models available to your ChatGPT account. [Desktop setup](https://github.com/wittekin/millstone/blob/main/docs/cli-providers/codex.md#chatgpt-desktop)
 
-## Local CI Before Push
+## Choose a task source
 
-Use Python 3.11 or later to install the repo hooks from the development environment:
+For a backlog, choose a provider, then use `millstone -n 1` to process one task or `millstone` to process up to the configured task limit. Provider settings go in `.millstone/config.toml`.
 
-```bash
-pre-commit install --hook-type pre-commit --hook-type pre-push
-```
+### Native tk tickets
 
-The pre-push hook runs a local CI subset that mirrors the most failure-prone required checks:
-lint, format, type check, dead-code scan, unit tests, coverage, package build, docs build,
-and an isolated wheel smoke test.
-
-You can run the same gate manually:
-
-```bash
-python -m millstone.devtools.local_ci
-```
-
-It does not try to reproduce GitHub-only checks such as CodeQL, dependency review, or the
-macOS runner itself, but it catches most avoidable CI failures before you push.
-
-## Minimal Tasklist Format
-
-```markdown
-# Tasklist
-
-- [ ] First task to implement
-- [ ] Second task
-- [x] Already completed task
-```
-
-`millstone` executes the first unchecked `- [ ]` task.
-
-## Configuration Snapshot
-
-Create `.millstone/config.toml` in the target repo:
+If you already use `tk`, add this top-level setting:
 
 ```toml
-max_cycles = 3
-required_approvals = 1
-max_tasks = 5
-tasklist = ".millstone/tasklist.md"
-roadmap = "docs/roadmap.md" # optional: used by `--cycle` when tasklist is empty
-
-cli = "claude"
-cli_builder = "codex"
-cli_reviewer = "claude"
-
-eval_on_commit = false
-approve_opportunities = true
-approve_designs = true
-approve_plans = true
+tasklist_provider = "tk"
 ```
 
-### Multi-maintainer setup
+Millstone reads the repo's `.tickets/` directory by default. It picks the highest-priority ready ticket, skips tickets with unfinished dependencies, and closes the selected ticket after approval. Run `millstone --dry-run` to check the ticket directory and see ready, blocked, and closed counts. The provider supports sequential execution. [tk setup](https://github.com/wittekin/millstone/blob/main/docs/providers/tk.md)
 
-By default, artifact files (tasklist, designs, opportunities) are written under `.millstone/` and are gitignored — suitable for single-maintainer or local-only workflows.
+### Beads
 
-To commit artifacts to the repo and share them with teammates, opt in per artifact type:
+Set `tasklist_provider = "beads"` in a Beads-initialized repo. Millstone uses the `bd` CLI to find ready issues. [Beads setup](https://github.com/wittekin/millstone/blob/main/docs/providers/beads.md)
 
-```toml
-commit_tasklist = true       # stores at docs/tasklist.md
-commit_designs = true        # stores at designs/
-commit_opportunities = true  # stores at opportunities.md
-```
+### GitHub Issues, Linear, or Jira
 
-For full multi-maintainer collaboration, use an external artifact provider (Jira, Linear, GitHub Issues, or [beads](https://github.com/gastownhall/beads)) instead of file-backed defaults.
-
-### Tasklist filter contract
-
-All tasklist providers (Jira, Linear, GitHub Issues) respect a provider-agnostic `[tasklist_filter]` section in `.millstone/config.toml`:
+Configure and authenticate your tracker's MCP server in your coding agent. Then tell Millstone the server name and optionally scope the backlog by label or project. This example uses a server named `linear`:
 
 ```toml
+tasklist_provider = "mcp"
+
+[tasklist_provider_options]
+mcp_server = "linear"
+
 [tasklist_filter]
-labels    = ["sprint-1"]        # AND – task must carry ALL listed labels
-assignees = ["alice", "bob"]    # OR  – task assigned to ANY of these users
-statuses  = ["Todo", "In Progress"]  # OR  – task in ANY of these statuses
+labels = ["millstone"]
 ```
 
-Omit any key (or leave the list empty) to skip filtering on that dimension. The filter is applied when the outer loop fetches the next task from the remote provider. An explicit `filter` key inside `[tasklist_provider_options]` takes precedence over this section.
+The coding agent reads the shared backlog through MCP. Direct updates from Millstone, such as closing a remote ticket after committing, require a profile that permits those writes. [MCP setup and permissions](https://github.com/wittekin/millstone/blob/main/docs/providers/mcp.md)
 
-### Scoping remote backlogs
+### Local Markdown checklist
 
-When using a remote tasklist provider (Jira, Linear, or GitHub Issues), the default scope is the full open-issue set for the configured project/team/repo. Use `[millstone.tasklist_filter]` to restrict millstone to a specific subset without modifying provider options.
+The default `file` provider reads `.millstone/tasklist.md` and starts with the first unchecked item.
 
-**When to use local tasklist vs remote filters**
+```markdown
+- [ ] Add input validation to the API client
+- [ ] Document API error responses
+```
 
-| Situation | Recommendation |
+Use `millstone --migrate-tasklist backlog.md` to convert an existing local backlog into this checklist format.
+
+## Choose a workflow
+
+| I want to… | Command |
 |---|---|
-| Personal project or solo maintainer | Local `.millstone/tasklist.md` |
-| Team with shared backlog in Jira/Linear/GitHub | Remote provider + `[millstone.tasklist_filter]` |
-| Ad-hoc spike or one-off work | `millstone --task "..."` |
-| Sprint-scoped automation on a shared board | Remote provider + label/cycle/milestone filter |
+| Use a different reviewer for the next task | `millstone --cli claude --cli-reviewer codex -n 1` |
+| Design, plan, and implement one objective | `millstone --deliver "Add retry logic to the API client"` (the file provider requires an empty pending checklist) |
+| Draft a design and plan from an objective, then stop | `millstone --design "Add caching" --through plan` |
+| Work through a roadmap of goals | `millstone --cycle --roadmap docs/roadmap.md` |
+| Use the backlog, roadmap, or codebase analysis to find work | `millstone --cycle` |
+| Run evaluations and compare results | `millstone --eval`, then `millstone --eval-compare` once you have two runs |
+| Run independent checklist or MCP tasks in parallel on a POSIX system | `millstone --worktrees --concurrency 4` |
 
-**Quick examples by backend**
+`--cycle` can pause for approval at planning stages. A saved decision gate tells you which flag to pass to `millstone --continue`. Millstone stores run logs and evaluation results under `.millstone/`.
 
-Jira — current sprint label:
-```toml
-[tasklist_provider_options]
-type = "jira"
-project = "PROJ"
+[Documentation](https://wittekin.github.io/millstone/) · [Worktrees](https://github.com/wittekin/millstone/blob/main/docs/worktrees.md) · [Agent operator prompts](https://github.com/wittekin/millstone/blob/main/docs/prompts/index.md) · [Changelog](https://github.com/wittekin/millstone/blob/main/CHANGELOG.md) · [Contributing](https://github.com/wittekin/millstone/blob/main/CONTRIBUTING.md) · [License](https://github.com/wittekin/millstone/blob/main/LICENSE)
 
-[millstone.tasklist_filter]
-label = "sprint-1"
-assignee = "john.doe"
-```
-
-Linear — active cycle for a team:
-```toml
-[tasklist_provider_options]
-type = "linear"
-team_id = "<uuid>"
-
-[millstone.tasklist_filter]
-cycles = ["Cycle 5"]
-label  = "millstone"
-```
-
-GitHub Issues — label + milestone:
-```toml
-[tasklist_provider_options]
-type  = "github"
-owner = "myorg"
-repo  = "myrepo"
-
-[millstone.tasklist_filter]
-label     = "sprint-1"
-milestone = "v1.2"
-```
-
-See full filter option reference in the per-backend docs under `docs/providers/`.
-
-See full config and CLI options with:
-
-```bash
-millstone --help
-```
-
-## Project Signals
-
-- Canonical loop ontology: `docs/architecture/ontology.md`
-- Scope and safety boundaries: `docs/architecture/scope.md`
-- Parallel execution with worktrees: `docs/worktrees.md`
-- CLI providers: `docs/cli-providers/`
-- Artifact providers: `docs/providers/`
-- Release checklist: `docs/maintainer/release_checklist.md`
-
-## Build and Release Workflows
-
-This repository ships with CI, quality, docs, release, security, CodeQL, dependency review, and weekly maintenance workflows in `.github/workflows/`.
-
-Tag release flow:
-
-```bash
-git tag -a vX.Y.Z -m "Release vX.Y.Z"
-git push origin vX.Y.Z
-```
-
-## Star History
-
-Planned after initial public release and first community adoption.
-
-## Working Directory
-
-Creates `.millstone/` in your repo containing:
-- `runs/` - Timestamped logs of each run
-- `evals/` - JSON eval results for comparison
-- `cycles/` - Logs of autonomous cycle decisions
-- `state.json` - Saved state for `--continue`, including inner-loop halts, outer-loop stage checkpoints, and explicit decision gates
-- `config.toml` - Per-repo configuration
-- `STOP.md` - Created by sanity check to halt
-
-This directory is auto-added to `.gitignore`.
-
-## Safety Checks
-
-**Mechanical:**
-- No changes detected -> Warn (proceeds to review)
-- Too many lines changed -> Halt for human review
-- Sensitive files (`.env`, credentials) -> Halt for human review
-- New test failures (with `--eval-on-commit`) -> Halt with explicit eval-regression policy
-- High-risk tasks / critical remote effects -> Halt with explicit decision gate unless approved or `--no-approve`
-
-**Judgment (via LLM):**
-- Builder output is gibberish -> Create `STOP.md` -> Halt
-- Reviewer feedback is nonsensical -> Create `STOP.md` -> Halt
-
-## Exit Codes
-
-- `0` - Success
-- `1` - Halted (needs human intervention)
-- `2` - Decision gate saved; resume with `--continue` plus the required explicit approval/policy flag
-
-## Expected Runtime
-
-Depending on cycles, tasks, and your agent provider / model, millstone can run for minutes or hours.
-
-## Requirements
-
-- Python 3.10+
-- `claude` CLI installed and authenticated (default), or
-- `codex` CLI installed and authenticated (if using `--cli codex`), or
-- `gemini` CLI installed and authenticated (if using `--cli gemini`), or
-- `opencode` CLI installed and authenticated (if using `--cli opencode`)
-
-## Open Source Project Files
-
-- License: [LICENSE](LICENSE)
-- Contributing guide: [CONTRIBUTING.md](CONTRIBUTING.md)
-- Code of conduct: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
-- Security policy: [SECURITY.md](SECURITY.md)
-- Changelog: [CHANGELOG.md](CHANGELOG.md)
+[![PyPI version](https://img.shields.io/pypi/v/millstone.svg?cacheSeconds=300)](https://pypi.org/project/millstone/)
+[![CI](https://github.com/wittekin/millstone/actions/workflows/ci.yml/badge.svg)](https://github.com/wittekin/millstone/actions/workflows/ci.yml)

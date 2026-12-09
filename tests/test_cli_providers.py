@@ -1,5 +1,6 @@
 """Tests for CLI provider abstraction."""
 
+import json
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -44,11 +45,9 @@ class TestClaudeProvider:
         provider = ClaudeProvider()
         assert provider.command == "claude"
 
-    def test_install_instructions_contain_npm(self):
-        """Install instructions contain npm install command."""
+    def test_install_instructions_link_to_claude_code(self):
         provider = ClaudeProvider()
-        assert "npm install" in provider.install_instructions
-        assert "claude-code" in provider.install_instructions
+        assert "https://code.claude.com/" in provider.install_instructions
 
     def test_version_command(self):
         """Version command is ['claude', '--version']."""
@@ -59,7 +58,14 @@ class TestClaudeProvider:
         """Basic command builds correctly."""
         provider = ClaudeProvider()
         cmd = provider.build_command("fix the bug")
-        assert cmd == ["claude", "-p", "fix the bug", "--dangerously-skip-permissions"]
+        assert cmd == [
+            "claude",
+            "-p",
+            "fix the bug",
+            "--dangerously-skip-permissions",
+            "--output-format",
+            "json",
+        ]
 
     def test_build_command_with_resume(self):
         """Command with resume session includes --resume."""
@@ -102,11 +108,9 @@ class TestCodexProvider:
         provider = CodexProvider()
         assert provider.command == "codex"
 
-    def test_install_instructions_contain_npm(self):
-        """Install instructions contain npm install command."""
+    def test_install_instructions_link_to_codex(self):
         provider = CodexProvider()
-        assert "npm install" in provider.install_instructions
-        assert "codex" in provider.install_instructions
+        assert "https://learn.chatgpt.com/docs/codex/" in provider.install_instructions
 
     def test_version_command(self):
         """Version command is ['codex', '--version']."""
@@ -137,8 +141,8 @@ class TestCodexProvider:
         assert "exec" in cmd
         assert "resume" in cmd
         assert "session-123" in cmd
-        # Follow-up prompt should be after session ID
-        assert "continue" in cmd
+        assert cmd[-1] == "-"
+        assert "continue" not in cmd
 
     def test_build_command_with_model(self):
         """Command with model override includes --model."""
@@ -155,6 +159,98 @@ class TestCodexProvider:
         assert "sess-789" in cmd
         assert "--model" in cmd
         assert "gpt-5" in cmd
+
+    def test_desktop_binary_is_used_for_preflight_and_resume(self, tmp_path, monkeypatch):
+        executable = tmp_path / "codex"
+        executable.touch()
+        monkeypatch.delenv("MILLSTONE_CODEX_EXECUTABLE", raising=False)
+        monkeypatch.setenv("CODEX_APP_RUNTIME_CLI_PATH", str(executable))
+        provider = CodexProvider()
+        with patch("subprocess.run") as run:
+            run.return_value = MagicMock(stdout="codex-cli 0.173.0", stderr="", returncode=0)
+            assert provider.check_available()[0]
+            assert run.call_args.args[0] == [str(executable), "--version"]
+
+            run.return_value.stdout = (
+                '{"type":"thread.started","thread_id":"desktop-thread"}\n'
+                '{"type":"item.completed","item":{"type":"agent_message","text":"OK"}}\n'
+            )
+            result = provider.run("Follow up", resume="desktop-thread")
+            assert result.stdout == "OK"
+            assert result.session_id == "desktop-thread"
+            assert run.call_args.args[0] == [
+                str(executable),
+                "exec",
+                "resume",
+                "desktop-thread",
+                "--json",
+                "-",
+            ]
+            assert run.call_args.kwargs["input"] == "Follow up"
+
+
+class TestAntigravityProvider:
+    def test_structured_result_and_resume(self, tmp_path, monkeypatch):
+        executable = str(tmp_path / "agy")
+        monkeypatch.setenv("MILLSTONE_AGY_EXECUTABLE", executable)
+        terminal = {
+            "event": "result",
+            "result": {
+                "conversation_id": "conversation-id",
+                "status": "SUCCESS",
+                "response": "A human-readable summary",
+                "structured_output": {"status": "OK"},
+            },
+        }
+        with patch("subprocess.run") as run:
+            run.return_value = MagicMock(
+                stdout='{"event":"init"}\n' + json.dumps(terminal), stderr="notice", returncode=0
+            )
+            provider = get_provider("antigravity")
+            result = provider.run(
+                "Check the implementation\nUse the schema",
+                resume="conversation-id",
+                model="gemini-test",
+                cwd=str(tmp_path),
+                output_schema="sanity_check",
+            )
+
+        assert result.returncode == 0
+        assert json.loads(result.stdout) == {"status": "OK"}
+        assert result.session_id == "conversation-id"
+        assert result.stderr == "notice"
+        command = run.call_args.args[0]
+        assert command[:5] == [
+            executable,
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+        ]
+        assert command[command.index("--conversation") + 1] == "conversation-id"
+        assert command[command.index("--model") + 1] == "gemini-test"
+        schema = json.loads(command[command.index("--json-schema") + 1])
+        assert "status" in schema["properties"]
+        assert json.loads(run.call_args.kwargs["input"]) == {
+            "event": "user",
+            "message": {"content": "Check the implementation\nUse the schema"},
+        }
+
+    def test_failed_or_missing_result_is_not_agent_output(self, monkeypatch):
+        monkeypatch.setenv("MILLSTONE_AGY_EXECUTABLE", "agy")
+        failure = {
+            "event": "result",
+            "result": {"status": "ERROR", "error": "model unavailable", "response": "partial"},
+        }
+        with patch("subprocess.run") as run:
+            provider = get_provider("antigravity")
+            for raw in (json.dumps(failure), '{"event":"init"}\n'):
+                run.return_value = MagicMock(stdout=raw, stderr="diagnostic", returncode=0)
+                result = provider.run("Check this")
+                assert result.returncode != 0
+                assert result.stdout == ""
+                assert result.session_id is None
+                assert "diagnostic" in result.stderr
 
 
 class TestProviderRegistry:
@@ -251,7 +347,7 @@ class TestProviderCheckAvailable:
             available, message = provider.check_available()
             assert available is False
             assert "not found" in message
-            assert "npm install" in message
+        assert "https://code.claude.com/" in message
 
     def test_check_available_returns_false_on_error(self):
         """check_available() returns (False, message) on non-zero returncode."""
@@ -332,8 +428,8 @@ class TestStructuredOutputSchema:
 
         assert cmd[:4] == ["codex", "exec", "resume", "session-123"]
         assert "--output-schema" in cmd
-        assert cmd[-1] == "follow-up prompt"
-        assert cmd.index("--output-schema") < cmd.index("follow-up prompt")
+        assert cmd[-1] == "-"
+        assert "follow-up prompt" not in cmd
 
     def test_claude_output_schema_no_work_dir_needed(self):
         """ClaudeProvider works without schema_work_dir (uses inline JSON)."""
@@ -711,10 +807,12 @@ class TestOrchestratorStructuredOutput:
             finally:
                 orch.cleanup()
 
-    def test_run_agent_sanity_with_codex_uses_exec_output_schema(self):
+    def test_run_agent_sanity_with_codex_uses_exec_output_schema(self, tmp_path, monkeypatch):
         """Sanity runs routed to Codex keep --output-schema on `codex exec`."""
         from millstone.runtime.orchestrator import Orchestrator
 
+        executable = str(tmp_path / "codex")
+        monkeypatch.setenv("MILLSTONE_CODEX_EXECUTABLE", executable)
         with patch("subprocess.run") as mock_run:
             mock_run.return_value = MagicMock(returncode=0, stdout='{"status": "OK"}', stderr="")
             orch = Orchestrator(task="test", cli="claude", cli_sanity="codex")
@@ -724,10 +822,12 @@ class TestOrchestratorStructuredOutput:
                     role="sanity",
                     output_schema="sanity_check",
                 )
-                calls = [c for c in mock_run.call_args_list if c[0][0][0] == "codex"]
+                calls = [c for c in mock_run.call_args_list if c[0][0][0] == executable]
                 assert calls, "expected a codex subprocess call"
                 cmd = calls[-1][0][0]
-                assert cmd[:3] == ["codex", "exec", "-"]
+                assert cmd[:2] == [executable, "exec"]
+                assert cmd[-1] == "-"
+                assert "--sandbox" not in cmd
                 assert "--output-schema" in cmd
             finally:
                 orch.cleanup()
@@ -858,18 +958,27 @@ class TestOrchestratorCLIIntegration:
             finally:
                 orch.cleanup()
 
-    def test_orchestrator_run_agent_author_dispatches_to_builder_cli(self):
+    def test_orchestrator_run_agent_author_dispatches_to_builder_cli(self, tmp_path, monkeypatch):
         """run_agent(role='author') dispatches to builder CLI provider."""
         from millstone.runtime.orchestrator import Orchestrator
 
+        executable = str(tmp_path / "codex")
+        monkeypatch.setenv("MILLSTONE_CODEX_EXECUTABLE", executable)
         with patch("subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0, stdout="test output", stderr="")
+            mock_run.return_value = MagicMock(
+                returncode=0,
+                stdout='{"type":"thread.started","thread_id":"builder-id"}\n'
+                '{"type":"item.completed","item":{"type":"agent_message","text":"test output"}}',
+                stderr="",
+            )
             orch = Orchestrator(task="test", cli="claude", cli_builder="codex")
             try:
                 output = orch.run_agent("test prompt", role="author")
-                assert "test output" in output
-                calls = [c for c in mock_run.call_args_list if c[0][0][0] == "codex"]
-                assert len(calls) > 0
+                assert output == "test output"
+                assert orch._agent_session_id(output) == "builder-id"
+                calls = [c for c in mock_run.call_args_list if c[0][0][0] == executable]
+                assert len(calls) == 1
+                assert calls[0].args[0][2:4] == ["--sandbox", "workspace-write"]
             finally:
                 orch.cleanup()
 
@@ -1154,13 +1263,13 @@ class TestExtractClaudeResult:
 
         from millstone.runtime.orchestrator import extract_claude_result
 
-        # This is what Claude Code actually returns with --json-schema
+        # Current Claude Code can emit the type after the structured content.
         wrapper = json.dumps(
             {
-                "type": "result",
                 "result": "Done. The sanity check passed — the implementation is coherent and ready for code review.",
                 "structured_output": {"status": "OK"},
                 "session_id": "abc123",
+                "type": "result",
             }
         )
         result = extract_claude_result(wrapper)

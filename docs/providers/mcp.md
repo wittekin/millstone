@@ -4,7 +4,7 @@ The recommended integration path for interactive sessions. All reads and writes 
 
 | Backend | Artifact type(s) | Module |
 |---------|-----------------|--------|
-| `mcp` | Tasklist, Design | `millstone.artifact_providers.mcp` |
+| `mcp` | Tasklist, Design, Opportunity | `millstone.artifact_providers.mcp` |
 
 ---
 
@@ -40,6 +40,7 @@ Configure MCP servers in your coding agent before running millstone. Refer to yo
 |-------|----------------|
 | Claude Code (`claude`) | [code.claude.com/docs/en/mcp](https://code.claude.com/docs/en/mcp) |
 | Codex (`codex`) | [github.com/openai/codex — docs/config.md](https://github.com/openai/codex/blob/main/docs/config.md) |
+| Antigravity (`antigravity`) | [Antigravity MCP setup](https://antigravity.google/docs/cli/mcp/) |
 | Gemini CLI (`gemini`) | [github.com/google-gemini/gemini-cli — docs/tools/mcp-server.md](https://github.com/google-gemini/gemini-cli/blob/main/docs/tools/mcp-server.md) |
 | OpenCode (`opencode`) | [opencode.ai/docs/mcp-servers](https://opencode.ai/docs/mcp-servers) |
 
@@ -49,48 +50,46 @@ No environment variables are required in millstone for MCP providers — credent
 
 ## Config
 
+Add the backend selection at the top level of `.millstone/config.toml`. Set `mcp_server` to the name configured in your coding agent.
+
 ### Linear tasklist
 
 ```toml
-[millstone]
 tasklist_provider = "mcp"
 
-[millstone.artifacts.tasklist_provider_options]
+[tasklist_provider_options]
 mcp_server = "linear"
 ```
 
 ### Jira tasklist
 
 ```toml
-[millstone]
 tasklist_provider = "mcp"
 
-[millstone.artifacts.tasklist_provider_options]
+[tasklist_provider_options]
 mcp_server = "jira"
 ```
 
 ### Notion design
 
 ```toml
-[millstone]
 design_provider = "mcp"
 
-[millstone.design_provider_options]
+[design_provider_options]
 mcp_server = "notion"
 ```
 
 ### Linear tasklist with label filter
 
-Use `[millstone.artifacts.tasklist_filter]` to narrow which tasks the agent fetches:
+Use `[tasklist_filter]` to narrow which tasks the agent fetches:
 
 ```toml
-[millstone]
 tasklist_provider = "mcp"
 
-[millstone.artifacts.tasklist_provider_options]
+[tasklist_provider_options]
 mcp_server = "linear"
 
-[millstone.artifacts.tasklist_filter]
+[tasklist_filter]
 label = "sprint-1"
 ```
 
@@ -102,18 +101,14 @@ label = "sprint-1"
 |-----|----------|---------|-------------|
 | `mcp_server` | yes | — | Name of the MCP server as registered in your agent (passed verbatim to the operation prompt) |
 
-Additional keys under `tasklist_provider_options` are forwarded verbatim to the agent instruction prompt, allowing you to pass service-specific context (for example `team_id`, `project`, `database_id`).
-
-Task scope narrowing belongs in `[millstone.artifacts.tasklist_filter]`. Currently, only `label`/`labels` and `project`/`projects` are translated into MCP instruction clauses; other keys are accepted in config but have no effect on the generated instruction.
-
 ---
 
 ## Default scope and narrowing
 
-**Default scope**: Determined by the MCP server's own defaults for the configured account/workspace — typically all open items. Use `[millstone.artifacts.tasklist_filter]` to narrow scope:
+The configured account and workspace determine the scope of the MCP server. Use `[tasklist_filter]` to narrow the request sent to the agent:
 
 ```toml
-[millstone.artifacts.tasklist_filter]
+[tasklist_filter]
 label = "sprint-1"
 ```
 
@@ -123,8 +118,6 @@ Only `label`/`labels` and `project`/`projects` are translated into natural-langu
 |-----|-------------|
 | `label` / `labels` | Restrict to items with these labels |
 | `project` / `projects` | Restrict to items in these projects |
-
-Other keys (e.g. `assignee`, `status`, `milestone`) are accepted without error but are not currently included in the generated instruction and have no effect on task scope.
 
 ---
 

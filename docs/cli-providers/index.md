@@ -7,8 +7,9 @@ millstone delegates all agent work — building, reviewing, sanity-checking, ana
 | Provider | Key | Vendor | Guide |
 |----------|-----|--------|-------|
 | Claude Code | `claude` | Anthropic | [claude.md](claude.md) |
-| Codex CLI | `codex` | OpenAI | [codex.md](codex.md) |
-| Gemini CLI | `gemini` | Google | [gemini.md](gemini.md) |
+| Codex CLI / ChatGPT Desktop | `codex` | OpenAI | [Codex setup](codex.md) |
+| Antigravity CLI (`agy`) | `antigravity` | Google | [Antigravity setup](antigravity.md) |
+| Gemini CLI (existing enterprise and API-key access) | `gemini` | Google | [Gemini CLI setup](gemini.md) |
 | OpenCode | `opencode` | Anomaly | [opencode.md](opencode.md) |
 
 ## Configuration
@@ -36,7 +37,7 @@ cli          = "claude"    # default for any role not explicitly set
 cli_builder  = "claude"    # implements tasks
 cli_reviewer = "codex"     # reviews the builder's changes
 cli_sanity   = "claude"    # sanity-checks builder and reviewer output
-cli_analyzer = "gemini"    # runs --analyze outer loop
+cli_analyzer = "antigravity"  # runs --analyze outer loop
 ```
 
 Or via CLI flags:

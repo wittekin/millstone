@@ -2,6 +2,8 @@
 
 [Gemini CLI](https://github.com/google-gemini/gemini-cli) is Google's agentic coding CLI, backed by Gemini models.
 
+Google ended Gemini CLI service for individual Google AI accounts on June 18, 2026. Use [Antigravity CLI](antigravity.md) for those accounts. Gemini CLI remains available through eligible enterprise licenses and paid API keys. [Google's transition announcement](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/)
+
 ## Install
 
 ```bash

@@ -6,6 +6,18 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+## [0.6.14] - 2026-12-09
+
+### Added
+- Support Antigravity CLI for coding and review, and discover the Codex CLI bundled with ChatGPT Desktop.
+
+### Changed
+- Lead the README with supported coding agents, ticket systems, and workflows.
+
+### Fixed
+- Read structured results from current Claude Code and retain separate Claude Code, Codex, and Antigravity sessions for the builder and reviewer.
+- Let Codex builders edit within the workspace sandbox and have Millstone commit after approval.
+
 ## [0.6.13] - 2026-12-09
 
 ### Added

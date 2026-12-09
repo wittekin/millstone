@@ -2,9 +2,9 @@
 """
 Structured Output Schemas for Agent Communication
 
-Defines JSON schemas that enforce typed responses from CLI agents (Claude Code, Codex, Gemini).
-These schemas are passed to the CLI via --json-schema (Claude), --output-schema (Codex),
-or injected into the prompt (Gemini) to ensure reliable, parseable signals from agents to the orchestrator.
+Defines JSON schemas for typed responses from CLI agents.
+Providers pass them via --json-schema (Claude Code and Antigravity), --output-schema (Codex),
+or inject them into the prompt (Gemini CLI).
 
 Usage:
     from millstone.policy.schemas import REVIEW_DECISION_SCHEMA, get_schema_json
