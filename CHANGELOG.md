@@ -6,6 +6,11 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+## [0.6.15] - 2026-12-09
+
+### Added
+- Select builder and reviewer models independently with `--model-builder` and `--model-reviewer`.
+
 ## [0.6.14] - 2026-12-09
 
 ### Added

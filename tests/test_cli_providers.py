@@ -7,12 +7,64 @@ import pytest
 
 from millstone.agent_providers import (
     PROVIDERS,
+    AntigravityProvider,
     ClaudeProvider,
     CLIResult,
     CodexProvider,
     get_provider,
     list_providers,
 )
+
+
+@pytest.mark.parametrize("use_cli_flags", [True, False])
+def test_per_role_models_reach_providers(temp_repo, monkeypatch, use_cli_flags):
+    """Read per-role models through the CLI and apply the correct overrides on resume."""
+    from millstone.runtime.orchestrator import Orchestrator, main
+
+    configured_builder = "gemini-4-carbon-high"
+    configured_reviewer = "gpt-6.1-sol"
+    (temp_repo / ".millstone" / "config.toml").write_text(
+        f'model_builder = "{configured_builder}"\nmodel_reviewer = "{configured_reviewer}"\n',
+        encoding="utf-8",
+    )
+    argv = ["millstone", "--cli", "antigravity", "--cli-reviewer", "codex"]
+    if use_cli_flags:
+        builder_model, reviewer_model = "gemini-4-carbon-medium", "gpt-6.2-sol"
+        argv.extend(["--model-builder", builder_model, "--model-reviewer", reviewer_model])
+    else:
+        builder_model, reviewer_model = configured_builder, configured_reviewer
+    monkeypatch.setattr("sys.argv", argv)
+
+    def exercise_roles(orch):
+        orch.run_agent("Build", role="author")
+        orch.run_agent("Revise", role="builder", resume="builder-session")
+        orch.run_agent("Review", role="reviewer", resume="reviewer-session")
+        orch.run_agent("Check", role="sanity")
+        orch.run_agent("Check with override", role="reviewer", model="explicit-model")
+        return 0
+
+    response = "Completed the requested work and verified the result before returning."
+    result = CLIResult(output=response, returncode=0, stdout=response, stderr="")
+    with (
+        patch.object(Orchestrator, "run", exercise_roles),
+        patch.object(AntigravityProvider, "run", return_value=result) as antigravity_run,
+        patch.object(CodexProvider, "run", return_value=result) as codex_run,
+        pytest.raises(SystemExit) as exit_info,
+    ):
+        main()
+
+    assert exit_info.value.code == 0
+    assert [call.kwargs["model"] for call in antigravity_run.call_args_list] == [
+        builder_model,
+        builder_model,
+        None,
+    ]
+    assert antigravity_run.call_args_list[1].kwargs["resume"] == "builder-session"
+    assert [call.kwargs["model"] for call in codex_run.call_args_list] == [
+        reviewer_model,
+        "explicit-model",
+    ]
+    assert codex_run.call_args_list[0].kwargs["resume"] == "reviewer-session"
 
 
 class TestCLIResult:

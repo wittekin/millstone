@@ -404,6 +404,9 @@ class Orchestrator:
         no_tasklist_edits: bool = False,
         high_risk_concurrency: int = 1,
         max_cycles_locked: bool = False,
+        *,
+        model_builder: str | None = None,
+        model_reviewer: str | None = None,
     ):
         self.max_cycles = max_cycles
         self.required_approvals = max(1, required_approvals)
@@ -579,6 +582,8 @@ class Orchestrator:
         self._cli_default = cli
         self._cli_builder = cli_builder or cli
         self._cli_reviewer = cli_reviewer or cli
+        self._model_builder = model_builder
+        self._model_reviewer = model_reviewer
         self._cli_sanity = cli_sanity or cli
         self._cli_analyzer = cli_analyzer or cli
         self._cli_release_eng = cli_release_eng or cli
@@ -824,6 +829,10 @@ class Orchestrator:
                 print(f"CLI (release_eng): {self._cli_release_eng}")
             if self._cli_sre != self._cli_default:
                 print(f"CLI (sre): {self._cli_sre}")
+        if self._model_builder is not None:
+            print(f"Model (builder): {self._model_builder}")
+        if self._model_reviewer is not None:
+            print(f"Model (reviewer): {self._model_reviewer}")
         # Show detected project type
         project_lang = self.project_config.get("project", {}).get("language", "unknown")
         print(f"Project type: {project_lang}")
@@ -1779,6 +1788,12 @@ class Orchestrator:
         self._last_agent_session_id = None
         provider = self._get_provider(role)
         canonical_role = self.profile.resolve_role(role)
+        if model is None:
+            model = {
+                "author": self._model_builder,
+                "builder": self._model_builder,
+                "reviewer": self._model_reviewer,
+            }.get(canonical_role)
 
         # Determine if we should use specialized run_claude method
         # (which supports local execution and mocking in tests)
@@ -3061,7 +3076,7 @@ class Orchestrator:
         result = self._outer_loop_manager.review_design(
             design_path=design_path,
             load_prompt_callback=self.load_prompt,
-            run_agent_callback=self.run_agent,
+            run_agent_callback=lambda p, **k: self.run_agent(p, role="reviewer", **k),
             is_empty_response_callback=is_empty_response,
             parse_design_review_callback=parse_design_review,
             log_callback=self.log,
@@ -5485,6 +5500,18 @@ Remote backlog scoping (Jira / Linear / GitHub):
         f"Available: {available_clis}.",
     )
     parser.add_argument(
+        "--model-builder",
+        default=config.get("model_builder"),
+        metavar="MODEL",
+        help="Model ID for the builder CLI. Defaults to the CLI's configured model.",
+    )
+    parser.add_argument(
+        "--model-reviewer",
+        default=config.get("model_reviewer"),
+        metavar="MODEL",
+        help="Model ID for the reviewer CLI. Defaults to the CLI's configured model.",
+    )
+    parser.add_argument(
         "--cli-sanity",
         type=str,
         default=config.get("cli_sanity"),
@@ -6060,6 +6087,8 @@ Remote backlog scoping (Jira / Linear / GitHub):
             dry_run=False,
             profile=config.get("profile", "dev_implementation"),
             cli=args.cli,
+            cli_reviewer=args.cli_reviewer,
+            model_reviewer=args.model_reviewer,
             cli_sanity=args.cli_sanity,
             log_verbosity=log_verbosity,
             log_diff_mode=log_diff_mode,
@@ -6147,6 +6176,8 @@ Remote backlog scoping (Jira / Linear / GitHub):
                 cli=args.cli,
                 cli_builder=args.cli_builder,
                 cli_reviewer=args.cli_reviewer,
+                model_builder=args.model_builder,
+                model_reviewer=args.model_reviewer,
                 cli_sanity=args.cli_sanity,
                 cli_analyzer=args.cli_analyzer,
                 codex_yolo=args.codex_yolo,
@@ -6171,6 +6202,10 @@ Remote backlog scoping (Jira / Linear / GitHub):
                 approve_effects=args.approve_effects,
                 profile=config.get("profile", "dev_implementation"),
                 cli=args.cli,
+                cli_builder=args.cli_builder,
+                cli_reviewer=args.cli_reviewer,
+                model_builder=args.model_builder,
+                model_reviewer=args.model_reviewer,
                 cli_analyzer=args.cli_analyzer,
                 cli_sanity=args.cli_sanity,
                 codex_yolo=args.codex_yolo,
@@ -6290,6 +6325,8 @@ Remote backlog scoping (Jira / Linear / GitHub):
         cli=args.cli,
         cli_builder=args.cli_builder,
         cli_reviewer=args.cli_reviewer,
+        model_builder=args.model_builder,
+        model_reviewer=args.model_reviewer,
         cli_sanity=args.cli_sanity,
         cli_analyzer=args.cli_analyzer,
         cli_release_eng=args.cli_release_eng,

@@ -1530,7 +1530,6 @@ When addressing similar areas, try a different approach than what caused the reg
         review_prompt = load_prompt_callback("review_design_prompt.md")
         review_prompt = review_prompt.replace("{{DESIGN_CONTENT}}", design_content)
 
-        # Use default model for design reviews (deeper analysis than sanity checks)
         output = run_agent_callback(review_prompt)
 
         # Log full response before attempting verdict extraction

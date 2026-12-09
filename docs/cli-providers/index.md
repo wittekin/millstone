@@ -50,10 +50,19 @@ Available role keys: `cli_builder`, `cli_reviewer`, `cli_sanity`, `cli_analyzer`
 
 ### Model selection
 
-Override the model for any invocation:
+Use the model ID accepted by each role's CLI.
 
 ```bash
-millstone --model claude-opus-4-5
+millstone --cli-builder antigravity --model-builder gemini-4-carbon-medium --cli-reviewer codex --model-reviewer gpt-6.2-sol
 ```
 
-Per-role model overrides are not yet supported via config — use the default model your CLI authenticates with, or pass `--model` when running millstone.
+To save the pair for this repo, set these top-level keys in `.millstone/config.toml`.
+
+```toml
+cli_builder = "antigravity"
+model_builder = "gemini-4-carbon-medium"
+cli_reviewer = "codex"
+model_reviewer = "gpt-6.2-sol"
+```
+
+Command-line values override the repo settings. Each role uses its CLI's default model when its model setting is omitted. On `--continue`, repeat the overrides or use the saved repo settings. Add `--dry-run --verbose-header` to see the selected providers and models.

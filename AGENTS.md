@@ -160,6 +160,7 @@ Key config options:
 - `review_designs` - Auto-review designs before planning
 - `cli` - Default CLI provider (`claude`, `codex`, `antigravity`, `gemini`, or `opencode`)
 - `cli_builder`, `cli_reviewer`, `cli_sanity`, `cli_analyzer`, `cli_release_eng`, `cli_sre` - Per-role CLI overrides
+- `model_builder`, `model_reviewer` - Model IDs for the builder and reviewer CLIs
 - `codex_yolo` - Opt in to passing `--yolo` to the Codex CLI provider
 - `opportunity_provider`, `design_provider`, `tasklist_provider` - Artifact backend selection, including `tk` for native local tickets
 - `parallel_*` keys - Worktree/parallel execution controls

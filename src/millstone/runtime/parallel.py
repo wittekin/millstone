@@ -519,6 +519,10 @@ class ParallelOrchestrator:
             cmd.extend(["--cli-builder", self.orch._cli_builder])
         if self.orch._cli_reviewer:
             cmd.extend(["--cli-reviewer", self.orch._cli_reviewer])
+        if self.orch._model_builder is not None:
+            cmd.extend(["--model-builder", self.orch._model_builder])
+        if self.orch._model_reviewer is not None:
+            cmd.extend(["--model-reviewer", self.orch._model_reviewer])
         if self.orch._cli_sanity:
             cmd.extend(["--cli-sanity", self.orch._cli_sanity])
         if self.orch._cli_analyzer:
