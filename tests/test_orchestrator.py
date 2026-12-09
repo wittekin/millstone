@@ -15157,6 +15157,33 @@ max_loc_per_task = 100
         assert policy["limits"]["max_loc_per_task"] == 100
         # Other defaults should remain
 
+    @pytest.mark.parametrize("contents", ["[sensitive", 'sensitive = "enabled"'])
+    def test_invalid_policy_stops_cli(self, temp_repo, monkeypatch, capsys, contents):
+        from millstone.config import POLICY_FILE_NAME, WORK_DIR_NAME
+        from millstone.runtime.orchestrator import main
+
+        policy_file = temp_repo / WORK_DIR_NAME / POLICY_FILE_NAME
+        policy_file.parent.mkdir(exist_ok=True)
+        policy_file.write_text(contents)
+        monkeypatch.setattr("sys.argv", ["millstone", "--dry-run"])
+
+        with pytest.raises(SystemExit) as exc:
+            main()
+
+        assert exc.value.code == 1
+        assert str(policy_file) in capsys.readouterr().err
+
+    def test_policy_requires_toml_parser_if_file_exists(self, temp_repo, monkeypatch):
+        from millstone import config
+
+        policy_file = temp_repo / config.WORK_DIR_NAME / config.POLICY_FILE_NAME
+        policy_file.parent.mkdir(exist_ok=True)
+        policy_file.write_text("[sensitive]\nenabled = true\n")
+        monkeypatch.setattr(config, "tomllib", None)
+
+        with pytest.raises(config.PolicyConfigError, match="A TOML parser is required"):
+            config.load_policy(temp_repo)
+
     def test_mechanical_checks_uses_policy_loc_limit(self, temp_repo):
         """mechanical_checks uses policy's max_loc_per_task limit."""
         from millstone.runtime.orchestrator import POLICY_FILE_NAME, WORK_DIR_NAME

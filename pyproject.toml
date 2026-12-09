@@ -28,7 +28,7 @@ classifiers = [
     "Topic :: Software Development :: Quality Assurance",
 ]
 dependencies = [
-    "requests>=2.31.0",
+    "tomli>=2.2.1; python_version < '3.11'",
 ]
 
 [project.urls]
@@ -42,7 +42,7 @@ Documentation = "https://wittekin.github.io/millstone/"
 millstone = "millstone.runtime.orchestrator:main"
 
 [build-system]
-requires = ["setuptools>=77.0.0"]
+requires = ["setuptools>=84.1.0"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
@@ -53,38 +53,38 @@ millstone = ["prompts/*.md"]
 
 [project.optional-dependencies]
 test = [
-    "pytest>=7.0",
+    "pytest>=9.0.3",
     "pytest-cov>=4.0",
+    "requests>=2.33.0",
 ]
 quality = [
     "ruff>=0.6.0",
     "mypy>=1.10.0",
-    "types-requests>=2.31.0",
     "vulture>=2.11",
 ]
 security = [
-    "pip-audit>=2.7.0",
+    "pip-audit>=2.10.1; python_version >= '3.11'",
 ]
 release = [
     "build>=1.2.0",
     "twine>=5.1.0",
 ]
 dev = [
-    "pytest>=7.0",
+    "pytest>=9.0.3",
     "pytest-cov>=4.0",
+    "requests>=2.33.0",
     "ruff>=0.6.0",
     "mypy>=1.10.0",
-    "types-requests>=2.31.0",
     "vulture>=2.11",
     "build>=1.2.0",
     "twine>=5.1.0",
     "mkdocs>=1.6.0",
-    "mkdocs-material>=9.5.0",
-    "pre-commit>=3.7.0",
+    "mkdocs-material>=9.7.7",
+    "pre-commit>=4.7.0; python_version >= '3.11'",
 ]
 docs = [
     "mkdocs>=1.6.0",
-    "mkdocs-material>=9.5.0",
+    "mkdocs-material>=9.7.7",
 ]
 viz = [
     "graphviz>=0.20",

@@ -44,6 +44,7 @@ from millstone.config import (
     STATE_FILE_NAME,
     # Constants
     WORK_DIR_NAME,
+    PolicyConfigError,
     detect_project_type,
     get_default_commands,
     load_config,
@@ -5041,6 +5042,14 @@ class Orchestrator:
 
 
 def main():
+    try:
+        _main()
+    except PolicyConfigError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+
+def _main():
     # Load config file first (if it exists) to use as defaults
     config = load_config()
     max_cycles_flag_provided = any(

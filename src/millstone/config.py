@@ -488,6 +488,10 @@ def load_project_config(repo_dir: Path | None = None) -> dict:
     return config
 
 
+class PolicyConfigError(ValueError):
+    """An existing policy could not be loaded."""
+
+
 def load_policy(repo_dir: Path | None = None) -> dict:
     """Load policy configuration from .millstone/policy.toml if it exists.
 
@@ -500,27 +504,30 @@ def load_policy(repo_dir: Path | None = None) -> dict:
     Returns:
         Dictionary with policy configuration including limits, sensitive paths,
         dangerous patterns, and eval thresholds.
+
+    Raises:
+        PolicyConfigError: The policy file is unreadable or invalid.
     """
     policy: dict[str, Any] = copy.deepcopy(DEFAULT_POLICY)
 
     repo_path = Path(repo_dir) if repo_dir else Path.cwd()
     policy_file = repo_path / WORK_DIR_NAME / POLICY_FILE_NAME
 
-    # Load from file if it exists and tomllib is available
-    if tomllib is not None and policy_file.exists():
-        try:
-            with policy_file.open("rb") as f:
-                file_policy = tomllib.load(f)
+    try:
+        with policy_file.open("rb") as f:
+            if tomllib is None:
+                raise ValueError("A TOML parser is required")
+            file_policy = tomllib.load(f)
+    except FileNotFoundError:
+        return policy
+    except (OSError, ValueError) as exc:
+        raise PolicyConfigError(f"Cannot load policy file {policy_file}: {exc}") from exc
 
-            # Deep merge file policy into defaults
-            for section, default_section in policy.items():
-                if section in file_policy:
-                    file_section = file_policy[section]
-                    if isinstance(default_section, dict) and isinstance(file_section, dict):
-                        default_section.update(file_section)
-                    else:
-                        policy[section] = file_section
-        except Exception:
-            pass  # Use defaults on parse error
+    for section, defaults in policy.items():
+        if section in file_policy:
+            overrides = file_policy[section]
+            if not isinstance(overrides, dict):
+                raise PolicyConfigError(f"Expected [{section}] to be a table in {policy_file}")
+            defaults.update(overrides)
 
     return policy

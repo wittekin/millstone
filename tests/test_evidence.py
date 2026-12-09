@@ -14,6 +14,7 @@ Covers:
 """
 
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -138,16 +139,17 @@ class TestEvidenceStore:
         (evidence_dir / "bad.json").write_text("not json")
         assert store.list() == []
 
-    def test_microsecond_ids_produce_distinct_filenames(self, tmp_path):
-        """Consecutive records for the same task should have distinct IDs and both persist."""
+    def test_records_with_same_timestamp_have_distinct_filenames(self, tmp_path):
         store = EvidenceStore(tmp_path / ".millstone")
-        r1 = make_review_evidence("fix auth", "approved", 1, 0, {}, 500)
-        r2 = make_review_evidence("fix auth", "approved", 1, 0, {}, 500)
-        # Microsecond timestamps make same-ID collisions astronomically unlikely.
+        timestamp = datetime(2026, 3, 1, tzinfo=timezone.utc)
+        with patch("millstone.artifacts.evidence_store.datetime.datetime") as clock:
+            clock.now.return_value = timestamp
+            r1 = make_review_evidence("fix auth", "approved", 1, 0, {}, 500)
+            r2 = make_review_evidence("fix auth", "approved", 1, 0, {}, 500)
+
         assert r1.evidence_id != r2.evidence_id
         store.emit(r1)
         store.emit(r2)
-        # Both records must be retrievable — no silent overwrite.
         assert len(store.list()) == 2
 
 

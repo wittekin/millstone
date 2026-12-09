@@ -152,15 +152,15 @@ Optional extras:
 ```bash
 pip install -e .[test]      # pytest + coverage
 pip install -e .[quality]   # ruff + mypy
-pip install -e .[security]  # pip-audit
+pip install -e .[security]  # pip-audit (Python 3.11+)
 pip install -e .[release]   # build + twine
 pip install -e .[docs]      # mkdocs
-pip install -e .[dev]       # contributor setup: tests, quality, docs, build, pre-commit
+pip install -e .[dev]       # contributor setup: tests, quality, docs, build
 ```
 
 ## Local CI Before Push
 
-Install the repo hooks once:
+Use Python 3.11 or later to install the repo hooks from the development environment:
 
 ```bash
 pre-commit install --hook-type pre-commit --hook-type pre-push

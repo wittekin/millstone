@@ -15,9 +15,13 @@ Canonical ontology (roles/artifacts/providers/profiles) for generalized loops:
 ## Commands
 
 ```bash
-# Install in development mode
-pip install -e .[dev]
+# Install in development mode using the lockfile
+uv sync --locked --extra dev
+# Git hooks require Python 3.11+ and an active development environment
 pre-commit install --hook-type pre-commit --hook-type pre-push
+
+# Audit all locked dependencies (uv 0.13.9+)
+uv audit --locked
 
 # Run tests
 pytest
@@ -220,7 +224,7 @@ Standard GitHub Actions workflows in this repo:
 - `quality.yml` — lint + dead-code checks, plus advisory format/type checks
 - `docs.yml` — MkDocs build on PR; deploy to GitHub Pages on `main`
 - `release.yml` — build artifacts, create GitHub Release, publish to PyPI on tag push (`v*`)
-- `security.yml` — dependency vulnerability scan (`pip-audit`)
+- `security.yml` — vulnerability audit of `uv.lock`, including optional extras (`uv audit --locked`)
 - `codeql.yml` — static security analysis
 - `dependency-review.yml` — PR dependency risk review
 - `maintenance.yml` — scheduled weekly matrix tests + security audit + dependency health checks
