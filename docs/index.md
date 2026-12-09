@@ -36,7 +36,7 @@ Paste one of these as a system prompt to let an AI agent drive millstone for you
 - [Getting Started](getting-started.md)
 - [Parallel Execution (Worktrees)](worktrees.md)
 - [CLI Providers](cli-providers/index.md) — Claude Code, Codex, Gemini, OpenCode
-- [Artifact Providers](providers/index.md) — GitHub, Jira, Linear, Confluence, Notion, MCP
+- [Artifact Providers](providers/index.md) — GitHub, Jira, Linear, Confluence, Notion, MCP, beads, tk
 - [Loop Ontology](architecture/ontology.md)
 - [Scope and Boundaries](architecture/scope.md)
 - [Contributing](maintainer/contributing.md)

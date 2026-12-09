@@ -8,6 +8,10 @@ import sys
 import textwrap
 from pathlib import Path
 
+import pytest
+
+from millstone.artifact_providers.tk import TkTasklistProvider
+from millstone.artifacts.models import TasklistItem, TaskStatus
 from millstone.runtime.orchestrator import Orchestrator
 from tests.e2e.conftest import StubCli
 
@@ -739,6 +743,64 @@ class TestCustomPromptsDir:
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("commit_succeeds", [True, False])
+def test_tk_run_closes_only_the_selected_ticket_when_commit_succeeds(
+    temp_repo: Path, stub_cli: StubCli, monkeypatch, commit_succeeds: bool
+) -> None:
+    monkeypatch.delenv("TICKETS_DIR", raising=False)
+    (temp_repo / ".millstone" / "config.toml").write_text('tasklist_provider = "tk"\n')
+    tickets = TkTasklistProvider(temp_repo / ".tickets")
+    tickets.append_tasks(
+        [
+            TasklistItem("tk-blocked", "A blocked ticket", TaskStatus.todo),
+            TasklistItem("tk-ready", "The selected ticket", TaskStatus.todo),
+        ]
+    )
+    blocked = tickets.path / "tk-blocked.md"
+    blocked.write_text(blocked.read_text().replace("deps: []", "deps: [tk-ready]"))
+    subprocess.run(["git", "add", "--", ".tickets"], cwd=temp_repo, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "commit", "-m", "Add tk tickets"], cwd=temp_repo, check=True, capture_output=True
+    )
+
+    def commit_approved_work(repo: Path) -> None:
+        ticket = tickets.get_task("tk-ready")
+        assert ticket is not None and ticket.status == TaskStatus.done
+        if not commit_succeeds:
+            return
+        subprocess.run(["git", "add", "-A"], cwd=repo, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "commit", "-m", "Implement the tk task"],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+        )
+
+    stub_cli.add(role="author", output="Done.", side_effect=_make_code_change)
+    stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
+    stub_cli.add(role="reviewer", output=_APPROVED_JSON)
+    stub_cli.add(role="builder", output="Committed.", side_effect=commit_approved_work)
+
+    orch = Orchestrator(max_tasks=1)
+    try:
+        with stub_cli.patch(orch):
+            assert orch.run() == (0 if commit_succeeds else 1)
+        assert "- ID: tk-ready" in stub_cli.calls[0].prompt
+        assert [task.task_id for task in tickets.list_ready_tasks()] == [
+            "tk-blocked" if commit_succeeds else "tk-ready"
+        ]
+        committed = subprocess.run(
+            ["git", "show", "HEAD:.tickets/tk-ready.md"],
+            cwd=temp_repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        assert ("status: closed" if commit_succeeds else "status: open") in committed.stdout
+    finally:
+        orch.cleanup()
 
 
 class TestEvalOnCommit:

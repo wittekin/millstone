@@ -29,6 +29,7 @@ from millstone.artifact_providers.registry import (
     get_opportunity_provider,
     get_tasklist_provider,
 )
+from millstone.artifact_providers.tk import TkTasklistProvider
 from millstone.artifacts.models import DesignStatus
 from millstone.loops.engine import ArtifactReviewLoop
 from millstone.policy.effects import EffectIntent, EffectPolicyGate, EffectRecord, EffectStatus
@@ -158,6 +159,8 @@ class OuterLoopManager:
             dict(raw_tasklist_options) if isinstance(raw_tasklist_options, dict) else {}
         )
         tasklist_options.setdefault("path", str(repo_dir / tasklist))
+        if config.get("tasklist_provider") == "tk":
+            tasklist_options.setdefault("repo_dir", str(repo_dir))
         # Merge the provider-agnostic filter schema into tasklist options so that
         # each backend's from_config() can read it.  Explicit tasklist_provider_options
         # take precedence (setdefault only sets when absent).
@@ -1934,8 +1937,8 @@ When addressing similar areas, try a different approach than what caused the reg
             old_content: Tasklist content before planning.
             new_content: Tasklist content after planning.
             new_task_ids: Optional list of task IDs created by this planning pass.
-                When provided and the tasklist provider is an MCP provider, full
-                details are fetched via get_task() instead of parsing snapshot text.
+                For providers with ID-based snapshots, fetch current details
+                via get_task() instead of parsing snapshot text.
                 Callers must compute this immediately after the planning agent
                 returns to avoid including tasks added by external actors.
 
@@ -1945,9 +1948,10 @@ When addressing similar areas, try a different approach than what caused the reg
             - tasks: List of dicts with task metadata and validation results
             - violations_summary: Human-readable summary of all violations
         """
-        # For MCP providers, fetch full task details instead of parsing compact snapshot text
-        if new_task_ids is not None and self._is_mcp_provider():
-            return self._validate_generated_tasks_mcp(new_task_ids)
+        if new_task_ids is not None and (
+            self._is_mcp_provider() or isinstance(self.tasklist_provider, TkTasklistProvider)
+        ):
+            return self._validate_generated_provider_tasks(new_task_ids)
 
         new_tasks = self._extract_new_tasks(old_content, new_content)
 
@@ -1991,8 +1995,8 @@ When addressing similar areas, try a different approach than what caused the reg
         except ImportError:
             return False
 
-    def _validate_generated_tasks_mcp(self, new_task_ids: list[str]) -> dict:
-        """Validate newly generated MCP tasks by fetching full details via get_task().
+    def _validate_generated_provider_tasks(self, new_task_ids: list[str]) -> dict:
+        """Validate newly generated provider tasks by fetching full details via get_task().
 
         MCP list_tasks() returns compact data (id/title/status only) to avoid large
         responses. This method fetches full task details for each new task so that
@@ -2004,15 +2008,11 @@ When addressing similar areas, try a different approach than what caused the reg
                 planning agent returns to avoid picking up tasks added by
                 external actors on shared MCP backlogs.
         """
-        from millstone.artifact_providers.mcp import MCPTasklistProvider
-
-        provider: MCPTasklistProvider = self.tasklist_provider  # type: ignore[assignment]
-
         results = []
         all_violations = []
 
         for task_id in new_task_ids:
-            task = provider.get_task(task_id)
+            task = self.tasklist_provider.get_task(task_id)
             if task is None:
                 all_violations.append(
                     f"- **{task_id}**: failed to fetch task details via get_task()"
@@ -2030,6 +2030,13 @@ When addressing similar areas, try a different approach than what caused the reg
                 "context_file": None,
                 "raw": task.raw or task.title,
             }
+            if isinstance(self.tasklist_provider, TkTasklistProvider):
+                parsed = self._parse_task_metadata(f"{task.title}\n{task.raw or ''}")
+                metadata.update(
+                    description=task.raw or task.title,
+                    est_loc=parsed.get("est_loc"),
+                    criteria=task.criteria or "\n".join(task.acceptance_criteria),
+                )
 
             validation = self._validate_task(metadata)
             results.append(
@@ -2191,6 +2198,14 @@ When addressing similar areas, try a different approach than what caused the reg
 
         tasklist_placeholders = self.tasklist_provider.get_prompt_placeholders()
 
+        def restore_tasklist() -> None:
+            if isinstance(self.tasklist_provider, TkTasklistProvider):
+                self.tasklist_provider.restore_snapshot(
+                    original_tasklist_content, created_task_ids=planner_task_ids
+                )
+            else:
+                self.tasklist_provider.restore_snapshot(original_tasklist_content)
+
         def _snapshot_and_run(prompt: str) -> None:
             """Snapshot task IDs, run agent, then diff to find newly created IDs."""
             _invalidate_tasklist_cache(self.tasklist_provider)
@@ -2297,7 +2312,7 @@ When addressing similar areas, try a different approach than what caused the reg
 
         # Revert on loop failure to ensure rejected tasks don't persist
         if not loop_result.success:
-            self.tasklist_provider.restore_snapshot(original_tasklist_content)
+            restore_tasklist()
 
         final_tasks = loop_result.artifact or []
         tasks_added = len(final_tasks)
@@ -2310,7 +2325,7 @@ When addressing similar areas, try a different approach than what caused the reg
             try:
                 checker.check_tasks(self.tasklist_provider.list_tasks())
             except ReferenceIntegrityError as exc:
-                self.tasklist_provider.restore_snapshot(original_tasklist_content)
+                restore_tasklist()
                 if log_callback:
                     log_callback(
                         "plan_failed",

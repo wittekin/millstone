@@ -23,15 +23,14 @@ millstone delegates all artifact operations to your coding agent (Claude Code, C
 Set provider backends and their options in `.millstone/config.toml`:
 
 ```toml
-[millstone]
 tasklist_provider    = "mcp"          # recommended for remote backends
 design_provider      = "mcp"          # recommended for remote backends
 opportunity_provider = "file"         # no remote backend needed for most workflows
 
-[millstone.artifacts.tasklist_provider_options]
+[tasklist_provider_options]
 mcp_server = "linear"                 # MCP server name as configured in your agent
 
-[millstone.design_provider_options]
+[design_provider_options]
 mcp_server = "notion"
 ```
 
@@ -47,6 +46,12 @@ Credentials are managed entirely by the agent's MCP configuration — never stor
 | `beads` | Direct subprocess to the [beads](https://github.com/gastownhall/beads) `bd` CLI; native dependency graph + ready-task discovery | [Beads](beads.md) |
 | `file` | Local markdown files | — |
 
+### Tasklist only
+
+| Backend | Description | Guide |
+|---------|-------------|-------|
+| `tk` | Local ticket files with native dependency tracking | [tk](tk.md) |
+
 ### Design
 
 | Backend | Description | Guide |
@@ -56,10 +61,10 @@ Credentials are managed entirely by the agent's MCP configuration — never stor
 
 ## Narrowing the working task set
 
-By default the MCP provider instructs the agent to fetch all open items from the configured service. Add a `[millstone.artifacts.tasklist_filter]` section to `.millstone/config.toml` to restrict millstone to a subset — the filter keys are forwarded to the agent as part of the read instruction:
+By default the MCP provider instructs the agent to fetch all open items from the configured service. Add a `[tasklist_filter]` section to `.millstone/config.toml` to restrict millstone to a subset — the filter keys are forwarded to the agent as part of the read instruction:
 
 ```toml
-[millstone.artifacts.tasklist_filter]
+[tasklist_filter]
 label    = "sprint-1"    # single-value shortcut
 assignee = "john.doe"    # passed to the agent prompt
 ```

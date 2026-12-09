@@ -161,14 +161,14 @@ Key config options:
 - `cli` - Default CLI tool (`claude`, `codex`, `gemini`, or `opencode`)
 - `cli_builder`, `cli_reviewer`, `cli_sanity`, `cli_analyzer`, `cli_release_eng`, `cli_sre` - Per-role CLI overrides
 - `codex_yolo` - Opt in to passing `--yolo` to the Codex CLI provider
-- `opportunity_provider`, `design_provider`, `tasklist_provider` - Artifact backend selection (file/MCP-style providers)
+- `opportunity_provider`, `design_provider`, `tasklist_provider` - Artifact backend selection, including `tk` for native local tickets
 - `parallel_*` keys - Worktree/parallel execution controls
 - `profile` - Active role/profile registry mapping for loop contracts
 
 ## Scoping remote backlogs
 
 When using a remote tasklist provider (Jira, Linear, or GitHub Issues), millstone defaults to
-the full open-issue set for the configured project/team/repo. Use `[millstone.artifacts.tasklist_filter]`
+the full open-issue set for the configured project/team/repo. Use `[tasklist_filter]`
 in `.millstone/config.toml` to restrict execution without changing provider options.
 
 **When to use local vs remote**:
@@ -178,17 +178,17 @@ in `.millstone/config.toml` to restrict execution without changing provider opti
 **Quick examples**:
 ```toml
 # Jira: sprint-1 label, specific assignee
-[millstone.artifacts.tasklist_filter]
+[tasklist_filter]
 label    = "sprint-1"
 assignee = "alice"
 
 # Linear: active cycle
-[millstone.artifacts.tasklist_filter]
+[tasklist_filter]
 cycles = ["Cycle 5"]
 label  = "millstone"
 
 # GitHub Issues: label + milestone
-[millstone.artifacts.tasklist_filter]
+[tasklist_filter]
 label     = "sprint-1"
 milestone = "v1.2"
 ```

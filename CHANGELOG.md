@@ -6,6 +6,11 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+## [0.6.13] - 2026-12-09
+
+### Added
+- Use native tk tickets as the tasklist for sequential execution and planning.
+
 ## [0.6.12] - 2026-12-09
 
 ### Security
