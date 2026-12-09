@@ -36,7 +36,7 @@ pytest --cov=. --cov-report=term-missing
 python -m millstone.devtools.local_ci
 
 # Run the orchestrator (requires at least one supported CLI installed:
-# claude, codex, gemini, or opencode)
+# claude, codex, agy, gemini, or opencode)
 millstone                           # Process tasks from .millstone/tasklist.md
 millstone --task "description"      # Single direct task
 millstone --migrate-tasklist backlog.md  # Convert a local backlog to tasklist format
@@ -71,7 +71,7 @@ Builder → Sanity ✓ → Reviewer → Sanity ✓ → [Fix Loop] → Commit
 3. Sanity check on implementation (sanity role/provider)
 4. Reviewer agent evaluates changes
 5. Sanity check on review (sanity role/provider)
-6. If approved: delegate commit to builder; else: loop back with feedback (up to max-cycles)
+6. Commit approved changes. Millstone commits for sandboxed Codex builders. Other builders handle their own commits.
 7. If reviewer returns `TASK_IMPOSSIBLE`: stop early with a recommended tasklist fix by default; with `--allow-tasklist-fix`, let the builder repair the selected tasklist entry and corresponding code in the next cycle through the active tasklist provider
 
 ### Outer Loops (Self-Direction)
@@ -158,7 +158,7 @@ Key config options:
 - `eval_scripts` - Custom scripts to run during eval
 - `approve_opportunities`, `approve_designs`, `approve_plans` - Human-in-loop gates
 - `review_designs` - Auto-review designs before planning
-- `cli` - Default CLI tool (`claude`, `codex`, `gemini`, or `opencode`)
+- `cli` - Default CLI provider (`claude`, `codex`, `antigravity`, `gemini`, or `opencode`)
 - `cli_builder`, `cli_reviewer`, `cli_sanity`, `cli_analyzer`, `cli_release_eng`, `cli_sre` - Per-role CLI overrides
 - `codex_yolo` - Opt in to passing `--yolo` to the Codex CLI provider
 - `opportunity_provider`, `design_provider`, `tasklist_provider` - Artifact backend selection, including `tk` for native local tickets
@@ -167,34 +167,23 @@ Key config options:
 
 ## Scoping remote backlogs
 
-When using a remote tasklist provider (Jira, Linear, or GitHub Issues), millstone defaults to
-the full open-issue set for the configured project/team/repo. Use `[tasklist_filter]`
-in `.millstone/config.toml` to restrict execution without changing provider options.
+For a shared backlog in GitHub Issues, Linear, or Jira, connect the tracker's MCP server
+to the coding agent and select the `mcp` backend in `.millstone/config.toml`.
+The MCP tasklist provider supports label and project filters.
 
-**When to use local vs remote**:
-- **Local `.millstone/tasklist.md`** — solo work, personal projects, explicit ordering.
-- **Remote provider + filter** — team boards in Jira/Linear/GitHub where the backlog is shared.
-
-**Quick examples**:
 ```toml
-# Jira: sprint-1 label, specific assignee
-[tasklist_filter]
-label    = "sprint-1"
-assignee = "alice"
+tasklist_provider = "mcp"
 
-# Linear: active cycle
-[tasklist_filter]
-cycles = ["Cycle 5"]
-label  = "millstone"
+[tasklist_provider_options]
+mcp_server = "linear"
 
-# GitHub Issues: label + milestone
 [tasklist_filter]
-label     = "sprint-1"
-milestone = "v1.2"
+labels = ["sprint-1"]
 ```
 
-Single-value shortcuts (`label`, `assignee`, `status`) expand to their list equivalents.
-Full filter reference: `docs/providers/<backend>.md`.
+For local work, use the default Markdown checklist or select `tk` or `beads` for a
+dependency-aware ticket queue. See `docs/providers/mcp.md`, `docs/providers/tk.md`, and
+`docs/providers/beads.md` for setup.
 
 ## Testing
 

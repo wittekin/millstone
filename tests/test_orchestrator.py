@@ -2814,7 +2814,7 @@ class TestPreflightChecks:
                     orch.preflight_checks()
                 # Error message comes from CLIProvider now
                 assert "not found" in str(exc_info.value).lower()
-                assert "npm install" in str(exc_info.value)
+                assert "https://code.claude.com/" in str(exc_info.value)
         finally:
             orch.cleanup()
 
@@ -3041,6 +3041,7 @@ class TestWorktreeRunDelegation:
     def test_run_delegates_to_parallel(self, temp_repo):
         from unittest.mock import patch
 
+        pytest.importorskip("fcntl")
         orch = Orchestrator(parallel_enabled=True)
         try:
             with (
@@ -3640,18 +3641,18 @@ class TestCompactThreshold:
         finally:
             orch.cleanup()
 
-    def test_should_compact_returns_true_when_at_threshold(self):
+    def test_should_compact_returns_true_when_at_threshold(self, tmp_path):
         """should_compact returns True when completed == threshold."""
-        orch = Orchestrator(compact_threshold=20)
+        orch = Orchestrator(compact_threshold=20, repo_dir=tmp_path)
         try:
             orch.completed_task_count = 20
             assert orch.should_compact() is True
         finally:
             orch.cleanup()
 
-    def test_should_compact_returns_true_when_above_threshold(self):
+    def test_should_compact_returns_true_when_above_threshold(self, tmp_path):
         """should_compact returns True when completed > threshold."""
-        orch = Orchestrator(compact_threshold=20)
+        orch = Orchestrator(compact_threshold=20, repo_dir=tmp_path)
         try:
             orch.completed_task_count = 25
             assert orch.should_compact() is True
@@ -4600,6 +4601,19 @@ class TestProgressOutput:
 
 class TestDelegateCommit:
     """Tests for delegate_commit functionality."""
+
+    def test_local_commit_includes_reviewed_new_file_without_staging_unseen_file(self, temp_repo):
+        orch = Orchestrator(cli="codex", repo_dir=temp_repo)
+        try:
+            (temp_repo / "approved.txt").write_text("approved", encoding="utf-8")
+            orch.git("add", "-N", "--", "approved.txt", check=True)
+            (temp_repo / "unseen.txt").write_text("unseen", encoding="utf-8")
+
+            assert orch._commit_reviewed_changes("Add approved file")
+            assert orch.git("show", "HEAD:approved.txt", check=True) == "approved"
+            assert orch.git("status", "--porcelain", check=True).strip() == "?? unseen.txt"
+        finally:
+            orch.cleanup()
 
     def test_delegate_commit_uses_session_id_when_available(self, temp_repo):
         """delegate_commit resumes the existing session when session_id is set."""

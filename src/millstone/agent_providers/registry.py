@@ -1,5 +1,6 @@
 """Registry helpers for agent providers."""
 
+from millstone.agent_providers.antigravity import AntigravityProvider
 from millstone.agent_providers.base import CLIProvider
 from millstone.agent_providers.implementations import (
     ClaudeProvider,
@@ -11,6 +12,7 @@ from millstone.agent_providers.implementations import (
 PROVIDERS: dict[str, type[CLIProvider]] = {
     "claude": ClaudeProvider,
     "codex": CodexProvider,
+    "antigravity": AntigravityProvider,
     "gemini": GeminiProvider,
     "opencode": OpenCodeProvider,
 }

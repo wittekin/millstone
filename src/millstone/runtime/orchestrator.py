@@ -417,6 +417,7 @@ class Orchestrator:
         # Session IDs for builder and reviewer agents (tracked separately for session continuity)
         self.builder_session_id: str | None = None
         self.reviewer_session_id: str | None = None
+        self._last_agent_session_id: str | None = None
         # Legacy alias for backwards compatibility (points to builder_session_id)
         self.task = task
         self.tasklist = tasklist
@@ -573,7 +574,7 @@ class Orchestrator:
         )
         self._current_task_id: str | None = None
 
-        # CLI provider configuration - use "claude", "codex", "gemini", or "opencode"
+        # CLI provider configuration
         # Can be set globally or per-role (builder, reviewer, sanity, analyzer, etc.)
         self._cli_default = cli
         self._cli_builder = cli_builder or cli
@@ -1775,6 +1776,7 @@ class Orchestrator:
         output_schema: str | None = None,
     ) -> str:
         """Run an agent with a prompt and return its output."""
+        self._last_agent_session_id = None
         provider = self._get_provider(role)
         canonical_role = self.profile.resolve_role(role)
 
@@ -1792,9 +1794,15 @@ class Orchestrator:
         }.get(canonical_role, self._cli_default)
 
         def execute_run(p: str, r: str | None) -> CLIResult:
-            kwargs = {}
+            kwargs: dict[str, Any] = {}
             if r is not None:
                 kwargs["resume"] = r
+            if (
+                cli_name == "codex"
+                and canonical_role == "author"
+                and self.profile.capability_tier != CapabilityTier.C0_READ_ONLY
+            ):
+                kwargs["workspace_write"] = True
 
             if cli_name == "claude":
                 # Use the mockable run_claude_result method
@@ -1816,6 +1824,8 @@ class Orchestrator:
                 )
 
         result = execute_run(prompt, resume)
+        if result.returncode == 0:
+            self._last_agent_session_id = result.session_id
 
         # Log response received
         self.log(
@@ -1827,19 +1837,13 @@ class Orchestrator:
         )
 
         # Check for CLI errors
-        if result.returncode != 0 and not result.output.strip():
+        if result.returncode != 0 and not result.stdout.strip():
             error_msg = (
                 result.stderr.strip()
                 if result.stderr
                 else f"CLI exited with code {result.returncode}"
             )
             self.log("cli_error", cli=cli_name, returncode=str(result.returncode), error=error_msg)
-            result = CLIResult(
-                output=f"CLI ERROR (exit {result.returncode}): {error_msg}",
-                returncode=result.returncode,
-                stdout=result.stdout,
-                stderr=result.stderr,
-            )
             suggestion = cli_error_guidance(result.returncode, result.stderr or "")
             if suggestion:
                 progress(f"  Suggestion: {suggestion}")
@@ -1878,6 +1882,9 @@ class Orchestrator:
                 self._task_tokens_in += len(prompt) // 4
 
             retry_result = execute_run(prompt, resume)
+            self._last_agent_session_id = (
+                retry_result.session_id if retry_result.returncode == 0 else None
+            )
             final_output = extract_claude_result(retry_result.stdout)
 
             if cli_name != "claude":
@@ -1893,6 +1900,12 @@ class Orchestrator:
                     return '{"status": "REQUEST_CHANGES", "review": "Reviewer returned empty response", "summary": "Empty review response", "findings": ["Reviewer returned empty response"], "findings_by_severity": {"critical": [], "high": ["Reviewer returned empty response"], "medium": [], "low": [], "nit": []}, "impossible_condition": null, "tasklist_fix_recommendation": null}'
 
         return final_output
+
+    def _agent_session_id(self, output: str) -> str | None:
+        if self._last_agent_session_id:
+            return self._last_agent_session_id
+        match = re.search(r"session_id[\":\s]+([a-f0-9-]+)", output)
+        return match.group(1) if match else None
 
     def run_claude_result(
         self,
@@ -2027,6 +2040,37 @@ class Orchestrator:
         if not success and failure_info:
             self.last_commit_failure = failure_info
         return success
+
+    def _commit_reviewed_changes(self, task_title: str) -> bool:
+        """Commit reviewed changes when the builder's sandbox protects Git metadata."""
+        try:
+            if not self.git("status", "--porcelain", check=True).strip():
+                return True
+            snapshot = self.git("diff", "--binary", "HEAD", check=True)
+            # New files in the review already have intent-to-add entries.
+            # Update those entries and tracked paths without adding unseen files.
+            self.git("add", "-u", check=True)
+            if self.git("diff", "--binary", "--cached", "HEAD", check=True) != snapshot:
+                progress(
+                    f"{self._task_prefix()} Staged changes differ from the pre-commit snapshot."
+                )
+                return False
+            subject = next((line.strip() for line in task_title.splitlines() if line.strip()), "")
+            self.git(
+                "commit",
+                "-m",
+                subject or "Complete Millstone task",
+                "-m",
+                "Generated with millstone orchestrator",
+                check=True,
+            )
+        except subprocess.CalledProcessError as error:
+            detail = (error.stderr or str(error)).strip()
+            self.log("commit_failed", error=detail)
+            progress(f"{self._task_prefix()} Git commit failed: {detail}")
+            return False
+        self._update_loc_baseline()
+        return True
 
     def _auto_commit_tasklist_if_needed(self) -> bool:
         """Auto-commit the tasklist checkbox if the builder left it unstaged.
@@ -4147,18 +4191,15 @@ class Orchestrator:
                 )
                 msg = self._build_scoped_feedback_prompt(feedback)
                 output = self.run_agent(msg, resume=self.builder_session_id, role="author")
-                if self._tasklist_fix_enabled():
-                    task_repair = self._collect_task_repair()
             else:
                 progress(f"{self._task_prefix()} Running builder...")
                 self._analyze_task_complexity(task_text)
                 prompt = self.get_task_prompt() if self.task else self.get_tasklist_prompt()
                 output = self.run_agent(prompt, role="author")
 
-            # Extract session
-            match = re.search(r"session_id[\":\s]+([a-f0-9-]+)", output)
-            if match:
-                self.builder_session_id = match.group(1)
+            self.builder_session_id = self._agent_session_id(output) or self.builder_session_id
+            if feedback and self._tasklist_fix_enabled():
+                task_repair = self._collect_task_repair()
 
             # Ensure untracked files are included in diff (for reviewer visibility)
             self._stage_untracked_files()
@@ -4282,9 +4323,9 @@ class Orchestrator:
 
             self._task_review_duration_ms += int((time.time() - review_start) * 1000)
 
-            match = re.search(r"session_id[\":\s]+([a-f0-9-]+)", review_output)
-            if match:
-                self.reviewer_session_id = match.group(1)
+            self.reviewer_session_id = (
+                self._agent_session_id(review_output) or self.reviewer_session_id
+            )
 
             # Try to parse verdict first - if parseable, review is actionable
             approved, decision = self.is_approved(review_output)
@@ -4335,6 +4376,19 @@ class Orchestrator:
         loop_state: dict[str, str | None] = {"failure_reason": None}
 
         def builder_on_success(artifact: BuilderArtifact, verdict: BuilderVerdict) -> bool:
+            local_commit = self._cli_builder == "codex" and not self._codex_yolo
+            if (
+                local_commit
+                and not artifact.builder_committed
+                and (
+                    self.git("rev-parse", "HEAD", check=True).strip() != pre_build_head
+                    or self.git("diff", "HEAD", check=True) != artifact.git_diff
+                )
+            ):
+                loop_state["failure_reason"] = "changes_after_review"
+                progress(f"{self._task_prefix()} Working tree changed during review.")
+                return False
+
             if artifact.task_repair is not None:
                 try:
                     self._ensure_tasklist_provider_author_callback()
@@ -4363,9 +4417,14 @@ class Orchestrator:
             )
 
             if self.eval_on_task != "none" and not self.skip_eval:
+                before_eval = self.git("diff", "HEAD", check=True) if local_commit else None
                 gate_passed, _ = self._run_eval_gate(task_text=task_text)
                 if not gate_passed:
                     loop_state["failure_reason"] = "eval_gate_failed"
+                    return False
+                if before_eval is not None and self.git("diff", "HEAD", check=True) != before_eval:
+                    loop_state["failure_reason"] = "changes_after_review"
+                    progress(f"{self._task_prefix()} Evaluation changed the working tree.")
                     return False
 
             provider = self._outer_loop_manager.tasklist_provider
@@ -4439,7 +4498,10 @@ class Orchestrator:
                 self.accumulate_group_context(task_text, git_diff=artifact.git_diff)
                 return True
 
-            if self.delegate_commit():
+            committed = (
+                self._commit_reviewed_changes(task_text) if local_commit else self.delegate_commit()
+            )
+            if committed:
                 if not self._finalize_remote_task_completion():
                     loop_state["failure_reason"] = "remote_task_completion"
                     return False
@@ -4680,9 +4742,9 @@ class Orchestrator:
         print(f"Log: {self.log_file}")
 
     def run_dry_run(self) -> int:
-        """Show what would be executed without invoking claude. Returns exit code 0."""
+        """Show what would be executed without invoking an agent. Returns exit code 0."""
         print("=== DRY RUN MODE ===")
-        print("Showing prompts and files that would be used (no claude invocations)")
+        print("Showing prompts and files that would be used (no agent invocations)")
         print()
 
         # Show prompt files that would be used

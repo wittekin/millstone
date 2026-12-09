@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 from pathlib import Path
@@ -184,50 +185,32 @@ class TestReviewerFeedbackForwarding:
 class TestPerRoleCliDispatch:
     """Correct binary is invoked per role when cli_builder != cli_reviewer."""
 
-    def test_per_role_cli_dispatch(self, temp_repo: Path) -> None:
-        """
-        Configure cli_builder="codex", cli_reviewer="claude".
-
-        The subprocess stubs are role-specific by design:
-          - "codex" can only do builder work (create/stage files, commit)
-          - "claude" can only do reviewer work (return valid review/sanity JSON)
-
-        This means only the correct role mapping can produce a successful run.
-        If routing were swapped, the reviewer would fail to create files and the
-        builder would return unparseable review output — causing the run to fail.
-
-        Assert only externally meaningful outcomes: exit 0, commit created, and
-        the expected file is present with correct content.
-        """
+    def test_per_role_cli_dispatch(self, temp_repo: Path, monkeypatch) -> None:
+        """Codex builds in its sandbox, Claude reviews, and Millstone commits."""
+        for binary in ("claude", "codex"):
+            monkeypatch.setenv(f"MILLSTONE_{binary.upper()}_EXECUTABLE", str(temp_repo / binary))
 
         def mock_run(cmd, **kwargs):
-            binary = cmd[0] if cmd else ""
+            binary = Path(cmd[0]).name
+            if binary in ("claude", "codex") and cmd[1:] == ["--version"]:
+                return MagicMock(stdout=f"{binary} test fixture", stderr="", returncode=0)
 
             if binary == "claude":
-                # claude only knows how to do reviewer/sanity work
-                return MagicMock(stdout=_APPROVED_JSON, stderr="", returncode=0)
-
-            elif binary == "codex":
-                # codex only knows how to do builder work: create files or commit
-                prompt = kwargs.get("input") or (cmd[2] if len(cmd) > 2 else "")
-                cwd = kwargs.get("cwd")
-                if "commit" in prompt.lower():
-                    if cwd:
-                        _original_subprocess_run(["git", "add", "-A"], cwd=cwd, capture_output=True)
-                        _original_subprocess_run(
-                            ["git", "commit", "-m", "per-role dispatch test"],
-                            cwd=cwd,
-                            capture_output=True,
-                        )
-                    return MagicMock(stdout="committed", stderr="", returncode=0)
-                else:
-                    if cwd:
-                        (Path(cwd) / "feature.py").write_text("def f(): pass\n")
-                        _original_subprocess_run(["git", "add", "."], cwd=cwd, capture_output=True)
-                    return MagicMock(stdout="Implemented feature.", stderr="", returncode=0)
-
-            else:
-                return _original_subprocess_run(cmd, **kwargs)
+                schema = json.loads(cmd[cmd.index("--json-schema") + 1])
+                output = _APPROVED_JSON if "review" in schema["properties"] else _SANITY_OK_JSON
+                return MagicMock(stdout=output, stderr="", returncode=0)
+            if binary == "codex":
+                assert cmd[cmd.index("--sandbox") + 1] == "workspace-write"
+                assert "--json" in cmd
+                assert "<goal>" in kwargs["input"]
+                (Path(kwargs["cwd"]) / "feature.py").write_text("def f(): pass\n", encoding="utf-8")
+                return MagicMock(
+                    stdout='{"type":"item.completed","item":{"type":"agent_message",'
+                    '"text":"Implemented feature."}}\n',
+                    stderr="",
+                    returncode=0,
+                )
+            return _original_subprocess_run(cmd, **kwargs)
 
         orch = Orchestrator(
             cli_builder="codex",
@@ -236,30 +219,18 @@ class TestPerRoleCliDispatch:
             repo_dir=temp_repo,
         )
         try:
+            original_head = orch.git("rev-parse", "HEAD", check=True)
             with patch("subprocess.run", side_effect=mock_run):
                 exit_code = orch.run()
+            assert exit_code == 0
+            assert orch.git("rev-parse", "HEAD^", check=True) == original_head
+            assert orch.git("show", "HEAD:feature.py", check=True) == "def f(): pass\n"
+            assert "Generated with millstone orchestrator" in orch.git(
+                "log", "-1", "--format=%B", check=True
+            )
+            assert not orch.git("status", "--porcelain", check=True).strip()
         finally:
             orch.cleanup()
-
-        assert exit_code == 0, f"Expected exit 0, got {exit_code}"
-
-        # Behavioral outcomes: file created with expected content
-        feature_file = temp_repo / "feature.py"
-        assert feature_file.exists(), "Expected feature.py to be created by builder"
-        assert "def f():" in feature_file.read_text(), (
-            "Expected feature.py to contain 'def f():' — builder did not produce expected output"
-        )
-
-        # Commit created by builder
-        log = _original_subprocess_run(
-            ["git", "log", "--oneline"],
-            cwd=temp_repo,
-            capture_output=True,
-            text=True,
-        )
-        assert "per-role dispatch test" in log.stdout, (
-            "Expected a commit from the builder role, but it was not found in git log"
-        )
 
 
 class TestDryRunNoUnresolvedTokens:

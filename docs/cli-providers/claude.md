@@ -2,33 +2,25 @@
 
 [Claude Code](https://code.claude.com) is Anthropic's agentic coding CLI. It is the default CLI provider in millstone.
 
-## Install
+## Install and sign in
 
-```bash
-npm install -g @anthropic-ai/claude-code
-```
+Install the `claude` executable for your OS, then sign in using `claude auth login`. [Claude Code quickstart](https://code.claude.com/docs/en/quickstart)
 
-## Authenticate
+## Claude Desktop
 
-```bash
-claude login
-```
-
-Follow the browser prompt to connect your Anthropic account. Claude Code stores credentials in `~/.claude/`.
+Open the Code tab, start a local session in your repository, and run Millstone from that session or its terminal. Millstone launches `claude` as a separate headless process. Install the CLI if `claude --version` is unavailable in that environment, or set `MILLSTONE_CLAUDE_EXECUTABLE` to the full path of your Claude Code executable. [Claude Code Desktop](https://code.claude.com/docs/en/desktop)
 
 ## Configure in millstone
 
 ```toml
-[millstone]
 cli = "claude"   # this is the default — no change needed
 ```
 
 Or target a specific role:
 
 ```toml
-[millstone]
-cli_builder  = "claude"
-cli_reviewer = "claude"
+cli_builder = "claude"
+cli_reviewer = "codex"
 ```
 
 ## Notes
