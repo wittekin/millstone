@@ -25,6 +25,7 @@ from typing import Any, cast
 
 from millstone import __version__
 from millstone.agent_providers import CLIProvider, CLIResult, get_provider, list_providers
+from millstone.artifact_providers.tk import TkTasklistProvider
 from millstone.artifacts.eval_manager import EvalManager
 from millstone.artifacts.evidence_store import (
     EvidenceStore,
@@ -2564,6 +2565,8 @@ class Orchestrator:
         return self._tasklist_manager.mark_task_complete(log_callback=self.log)
 
     def should_compact(self) -> bool:
+        if isinstance(self._outer_loop_manager.tasklist_provider, TkTasklistProvider):
+            return False
         # Delegates to TasklistManager (syncs completed_task_count first)
         self._tasklist_manager.completed_task_count = self.completed_task_count
         return self._tasklist_manager.should_compact()
@@ -2580,6 +2583,8 @@ class Orchestrator:
         )
 
     def run_compaction(self) -> bool:
+        if isinstance(self._outer_loop_manager.tasklist_provider, TkTasklistProvider):
+            raise PreflightError("tk stores individual tickets and does not support --compact.")
         # Delegates to TasklistManager (syncs completed_task_count before and after)
         self._tasklist_manager.completed_task_count = self.completed_task_count
         result = self._tasklist_manager.run_compaction(
@@ -4363,6 +4368,34 @@ class Orchestrator:
                     loop_state["failure_reason"] = "eval_gate_failed"
                     return False
 
+            provider = self._outer_loop_manager.tasklist_provider
+            closed_ticket: tuple[TkTasklistProvider, str, TaskStatus] | None = None
+            if isinstance(provider, TkTasklistProvider) and not self.task and self._current_task_id:
+                task_id = self._current_task_id
+                try:
+                    ticket = provider.get_task(task_id)
+                    if ticket is None or ticket.status == TaskStatus.blocked:
+                        raise ValueError(f"selected ticket {task_id} is missing or blocked")
+                    if ticket.status != TaskStatus.done:
+                        provider.update_task_status(task_id, TaskStatus.done)
+                        closed_ticket = (provider, task_id, ticket.status)
+                except (KeyError, OSError, ValueError) as exc:
+                    progress(f"{self._task_prefix()} ERROR: failed to close tk ticket: {exc}")
+                    loop_state["failure_reason"] = "tk_task_completion_failed"
+                    return False
+
+            def fail_completion(reason: str) -> bool:
+                loop_state["failure_reason"] = reason
+                if closed_ticket is not None:
+                    tk_provider, task_id, previous_status = closed_ticket
+                    try:
+                        ticket = tk_provider.get_task(task_id)
+                        if ticket is not None and ticket.status == TaskStatus.done:
+                            tk_provider.update_task_status(task_id, previous_status)
+                    except (KeyError, OSError, ValueError) as exc:
+                        progress(f"{self._task_prefix()} ERROR: failed to reopen tk ticket: {exc}")
+                return False
+
             if artifact.builder_committed:
                 # Builder committed during this cycle. Check if there are
                 # remaining uncommitted changes (e.g. from a review-fix cycle
@@ -4383,8 +4416,7 @@ class Orchestrator:
                         "uncommitted changes remain — delegating commit."
                     )
                     if not self.delegate_commit():
-                        loop_state["failure_reason"] = "commit_failed"
-                        return False
+                        return fail_completion("commit_failed")
                 else:
                     progress(
                         f"{self._task_prefix()} Skipping commit delegation (builder already committed)."
@@ -4392,8 +4424,7 @@ class Orchestrator:
                     # Auto-commit the tasklist checkbox if it's the only
                     # remaining dirty file (file-backed tasklist only).
                     if not self._auto_commit_tasklist_if_needed():
-                        loop_state["failure_reason"] = "tasklist_commit_failed"
-                        return False
+                        return fail_completion("tasklist_commit_failed")
 
                 # Update baseline so next task measures LoC from this commit
                 self._update_loc_baseline()
@@ -4403,8 +4434,7 @@ class Orchestrator:
                     return False
 
                 if self.eval_on_commit and not self._run_eval_on_commit(task_text=task_text):
-                    loop_state["failure_reason"] = "eval_regression"
-                    return False
+                    return fail_completion("eval_regression")
 
                 self.accumulate_group_context(task_text, git_diff=artifact.git_diff)
                 return True
@@ -4414,14 +4444,12 @@ class Orchestrator:
                     loop_state["failure_reason"] = "remote_task_completion"
                     return False
                 if self.eval_on_commit and not self._run_eval_on_commit(task_text=task_text):
-                    loop_state["failure_reason"] = "eval_regression"
-                    return False
+                    return fail_completion("eval_regression")
 
                 self.accumulate_group_context(task_text, git_diff=artifact.git_diff)
                 return True
 
-            loop_state["failure_reason"] = "commit_failed"
-            return False
+            return fail_completion("commit_failed")
 
         # Run the review loop.  When required_approvals > 1, each approval
         # round gets a fresh reviewer session while the builder keeps context.
@@ -4704,6 +4732,17 @@ class Orchestrator:
                 print(f"  Labels: {label_str}")
                 project_str = ", ".join(provider._projects) if provider._projects else "none"
                 print(f"  Projects: {project_str}")
+            elif isinstance(provider, TkTasklistProvider):
+                tasks = provider.list_tasks()
+                ready = sum(
+                    task.status in (TaskStatus.todo, TaskStatus.in_progress) for task in tasks
+                )
+                print(f"  Provider: tk ({provider.path})")
+                print(f"  Ready tickets: {ready}")
+                print(
+                    f"  Blocked tickets: {sum(task.status == TaskStatus.blocked for task in tasks)}"
+                )
+                print(f"  Closed tickets: {sum(task.status == TaskStatus.done for task in tasks)}")
             else:
                 tasklist_path = self.repo_dir / self.tasklist
                 print(f"  File: {tasklist_path}")
@@ -4740,6 +4779,13 @@ class Orchestrator:
 
     def run(self) -> int:
         """Run the orchestration loop. Returns exit code."""
+        if isinstance(self._outer_loop_manager.tasklist_provider, TkTasklistProvider):
+            if self.parallel_enabled:
+                raise PreflightError(
+                    "tk tasklists support sequential execution. Disable --worktrees."
+                )
+            if self.no_tasklist_edits and not self.task:
+                raise PreflightError("Completing a tk task requires updating its ticket status.")
         # Worktree control plane: must run before dry-run handling so it can
         # provide its own dry-run behavior (worktree layout plan).
         if self.parallel_enabled:
@@ -6194,6 +6240,8 @@ Remote backlog scoping (Jira / Linear / GitHub):
     try:
         # Handle --compact: force compaction and exit
         if args.compact:
+            if isinstance(orchestrator._outer_loop_manager.tasklist_provider, TkTasklistProvider):
+                raise PreflightError("tk stores individual tickets and does not support --compact.")
             orchestrator.preflight_checks()
             orchestrator.completed_task_count = orchestrator.count_completed_tasks()
             if orchestrator.completed_task_count == 0:
