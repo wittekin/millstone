@@ -3346,7 +3346,7 @@ class TestTaskModeRiskParsing:
                 captured_max_cycles.append(kwargs.get("max_cycles", -1))
                 super().__init__(*args, **kwargs)
 
-            def run(self):
+            def run(self, *, initial_feedback=None):
                 return LoopResult(
                     success=False,
                     cycles=1,

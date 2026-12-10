@@ -1093,6 +1093,8 @@ class Orchestrator:
             "current_task_group",
             "current_task_risk",
             "selected_task_item",
+            "review_feedback",
+            "review_direct_task",
         }
         snapshot = {k: state.get(k) for k in keys if state.get(k) is not None}
         self._resumed_task_state = snapshot or None
@@ -3967,8 +3969,10 @@ class Orchestrator:
 
         # Determine task text and metadata
         _mcp_task_item: Any = None  # Set when MCP provider supplies the current task
-        restored_task_state = self._resumed_task_state if not self.task else None
+        resume_state = self._resumed_task_state or {}
         self._resumed_task_state = None
+        review_feedback = resume_state.get("review_feedback")
+        restored_task_state = resume_state if not self.task and review_feedback is None else None
 
         if self.task:
             task_display = self.task[:50] + "..." if len(self.task) > 50 else self.task
@@ -4087,6 +4091,16 @@ class Orchestrator:
                 )
         if self._selected_task_item is None:
             self._selected_task_item = self._build_current_task_item()
+
+        if review_feedback is not None and (
+            resume_state.get("review_direct_task", False) != bool(self.task)
+            or resume_state.get("current_task_id") != self._current_task_id
+            or resume_state.get("current_task_text") != task_text
+            or resume_state.get("selected_task_item")
+            != self._serialize_task_item(self._selected_task_item)
+        ):
+            progress("The task awaiting review revisions no longer matches the selected task.")
+            return False
 
         tasklist_provider = self._outer_loop_manager.tasklist_provider
         pending_file_task = None
@@ -4240,6 +4254,11 @@ class Orchestrator:
                     f"{self._task_prefix()} Cycle {self.cycle + 1}/{self.max_cycles}: Applying fixes..."
                 )
                 msg = self._build_scoped_feedback_prompt(feedback)
+                if review_feedback is not None and self.cycle == 0 and not self.builder_session_id:
+                    task_prompt = (
+                        self.get_task_prompt() if self.task else self.get_tasklist_prompt()
+                    )
+                    msg = f"{task_prompt}\n\n{msg}"
                 output = self.run_agent(msg, resume=self.builder_session_id, role="author")
             else:
                 progress(f"{self._task_prefix()} Running builder...")
@@ -4620,7 +4639,7 @@ class Orchestrator:
                     terminal_status=builder_terminal_status,
                 )
 
-                result = loop.run()
+                result = loop.run(initial_feedback=review_feedback if approval_round == 1 else None)
                 total_cycles += result.cycles
 
                 if not result.success:
@@ -4668,6 +4687,13 @@ class Orchestrator:
                 reason = "task_impossible"
             else:
                 reason = loop_state["failure_reason"] or result.error or "Unknown failure"
+                if result.feedback and result.verdict:
+                    self.save_state(
+                        "Review revisions pending",
+                        review_feedback=result.feedback,
+                        review_direct_task=bool(self.task),
+                    )
+                    progress("Review feedback saved. Resume with: millstone --continue")
             self.save_task_metrics(task_text, reason.lower().replace(" ", "_"), self.cycle)
             self.log("run_completed", result=reason.upper(), cycles=str(self.cycle))
             review_summary = result.verdict.feedback if result.verdict else None
@@ -4945,7 +4971,7 @@ class Orchestrator:
         tasks_completed = 0
         tasks_failed = 0
 
-        # Handle --continue mode: restore state and skip mechanical checks
+        # Restore the checkpoint before selecting or resuming a task.
         if self.continue_run:
             state = self.load_state()
             if state:
@@ -4967,6 +4993,9 @@ class Orchestrator:
                 # Route to the correct outer-loop stage if a checkpoint exists.
                 # Stages: analyze_complete -> design_complete -> plan_complete -> inner loop.
                 outer = state.get("outer_loop")
+                review_pending = state.get("review_feedback") is not None
+                if review_pending:
+                    self._restore_selected_task_state(state)
                 if outer and outer.get("stage"):
                     # Outer-loop resume: builder hasn't run yet, so mechanical
                     # checks must remain active for the first task.
@@ -4984,7 +5013,7 @@ class Orchestrator:
                             0, 0, "outer_loop_resume", run_start_time, remaining="unknown"
                         )
                         return result
-                else:
+                elif not review_pending:
                     # Inner-loop resume (LoC/sensitive-file halt): user has
                     # already reviewed the diff, so skip mechanical checks.
                     self._skip_mechanical_checks = True
@@ -5649,10 +5678,9 @@ Remote backlog scoping (Jira / Linear / GitHub):
         "--continue",
         dest="continue_run",
         action="store_true",
-        help="Resume a task paused by a line-count or sensitive-file check without rerunning "
-        "mechanical checks. Also resumes an interrupted analyze/design/plan cycle from the "
-        "last completed stage (e.g. if design finished but "
-        "planning was interrupted, --continue picks up at the plan step). State is stored in "
+        help="Resume a task with its saved reviewer feedback and rerun the checks. After a "
+        "line-count or sensitive-file halt, continue after manually reviewing the changes. "
+        "Also resumes an interrupted outer-loop pipeline from its saved stage. State is stored in "
         ".millstone/state.json and cleared after successful completion.",
     )
     parser.add_argument(
