@@ -10,6 +10,7 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ### Fixed
 - Preserve reviewer-confirmed task repair across `--continue`, including the latest revision feedback. Repair still requires `--allow-tasklist-fix`.
+- Mark an approved Markdown task repair complete in the same step that applies it, so the next task can start without repeating the repaired one.
 
 ## [0.6.23] - 2026-12-10
 

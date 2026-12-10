@@ -17,7 +17,7 @@ import re
 import subprocess
 import sys
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from importlib.resources import files
 from pathlib import Path
@@ -4494,10 +4494,13 @@ class Orchestrator:
                 return False
 
             if artifact.task_repair is not None:
+                repair = artifact.task_repair
+                if pending_file_task and not self.no_tasklist_edits:
+                    repair = replace(repair, status=TaskStatus.done)
                 try:
                     self._ensure_tasklist_provider_author_callback()
-                    self._outer_loop_manager.tasklist_provider.update_task(artifact.task_repair)
-                    self._selected_task_item = artifact.task_repair
+                    tasklist_provider.update_task(repair)
+                    self._selected_task_item = repair
                 except Exception as exc:
                     loop_state["failure_reason"] = f"task_repair_failed: {exc}"
                     return False
