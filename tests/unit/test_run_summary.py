@@ -128,6 +128,8 @@ class TestRunSummaryIntegration:
         def _mock_run_single_task():
             nonlocal call_count
             call_count += 1
+            if call_count == 1:
+                Path(orch.tasklist).write_text("- [x] Task A\n- [ ] Task B\n", encoding="utf-8")
             return call_count == 1  # first succeeds, second fails
 
         with (
@@ -144,17 +146,22 @@ class TestRunSummaryIntegration:
         assert "=== Run Summary ===" in out
         assert "1 completed" in out
         assert "1 failed" in out
-        assert "0 remaining" in out
+        assert "1 remaining" in out
         assert "Log:" in out
 
-    def test_all_tasks_succeed(self, tmp_path, capsys):
-        """Run 2 successful tasks and verify success summary."""
+    def test_batch_limit_reports_pending_tasks(self, tmp_path, capsys):
         orch = _make_orchestrator(tmp_path)
+        tasklist = Path(orch.tasklist)
+        tasklist.write_text("- [ ] Task A\n- [ ] Task B\n- [ ] Task C\n", encoding="utf-8")
+
+        def _mark_next_task_done():
+            content = tasklist.read_text(encoding="utf-8")
+            tasklist.write_text(content.replace("- [ ]", "- [x]", 1), encoding="utf-8")
+            return True
 
         with (
             _patch_run_infrastructure(orch),
-            patch.object(orch, "has_remaining_tasks", return_value=True),
-            patch.object(orch, "run_single_task", return_value=True),
+            patch.object(orch, "run_single_task", side_effect=_mark_next_task_done),
         ):
             exit_code = orch.run()
 
@@ -163,16 +170,14 @@ class TestRunSummaryIntegration:
         assert "=== Run Summary ===" in out
         assert "2 completed" in out
         assert "0 failed" in out
-        assert "0 remaining" in out
+        assert "1 remaining" in out
 
     def test_no_remaining_tasks(self, tmp_path, capsys):
         """Summary prints 0 remaining when no tasks remain."""
         orch = _make_orchestrator(tmp_path)
+        Path(orch.tasklist).write_text("- [x] Task A\n- [x] Task B\n", encoding="utf-8")
 
-        with (
-            _patch_run_infrastructure(orch),
-            patch.object(orch, "has_remaining_tasks", return_value=False),
-        ):
+        with _patch_run_infrastructure(orch):
             exit_code = orch.run()
 
         assert exit_code == 0
@@ -180,6 +185,28 @@ class TestRunSummaryIntegration:
         assert "=== Run Summary ===" in out
         assert "0 completed" in out
         assert "0 remaining" in out
+
+    def test_blocked_tk_ticket_still_counts_as_remaining(self, tmp_path, capsys):
+        config = tmp_path / ".millstone" / "config.toml"
+        config.parent.mkdir()
+        config.write_text(
+            'tasklist_provider = "tk"\n[tasklist_provider_options]\ntickets_dir = "tickets"\n',
+            encoding="utf-8",
+        )
+        tickets = tmp_path / "tickets"
+        tickets.mkdir()
+        (tickets / "tk-one.md").write_text(
+            "---\nid: tk-one\nstatus: open\ndeps: [tk-prerequisite]\n---\n# Blocked task\n",
+            encoding="utf-8",
+        )
+        orch = _make_orchestrator(tmp_path)
+
+        with _patch_run_infrastructure(orch):
+            assert orch.run() == 0
+
+        out = capsys.readouterr().out
+        assert "NO RUNNABLE TASKS" in out
+        assert "1 remaining" in out
 
     def test_direct_task_success_zero_remaining(self, tmp_path, capsys):
         """--task mode: success shows 0 remaining, not max_tasks-1."""

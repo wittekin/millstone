@@ -6,6 +6,11 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+## [0.6.23] - 2026-12-10
+
+### Fixed
+- Report unfinished Markdown and tk tasks after a halt or batch limit using the backlog itself.
+
 ## [0.6.22] - 2026-12-10
 
 ### Fixed
