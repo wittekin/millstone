@@ -6,6 +6,12 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+## [0.6.25] - 2026-12-10
+
+### Fixed
+- Report explicit Claude Code agent errors, including usage limits and their reset times. Stop the current loop without treating those errors as empty responses or spending reviewer calls on them.
+- Preserve pending reviewer feedback when an agent fails during a revision.
+
 ## [0.6.24] - 2026-12-10
 
 ### Fixed

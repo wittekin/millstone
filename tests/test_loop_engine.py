@@ -85,6 +85,25 @@ def test_loop_reaches_max_cycles():
     assert "Maximum cycles" in result.error
 
 
+def test_producer_failure_preserves_pending_review_feedback():
+    verdict = MockVerdict(False, "Add the missing test")
+    reviewer = MagicMock(return_value=verdict)
+    loop = ArtifactReviewLoop(
+        name="TestLoop",
+        producer=MagicMock(side_effect=["draft", RuntimeError("Usage limit reached")]),
+        reviewer=reviewer,
+        is_approved=lambda result: result.approved,
+    )
+
+    result = loop.run()
+
+    assert not result.success
+    assert result.error == "Producer failed: Usage limit reached"
+    assert result.verdict is verdict
+    assert result.feedback == "Add the missing test"
+    reviewer.assert_called_once_with("draft")
+
+
 def test_on_success_callback():
     """Loop calls on_success and respects its result."""
     producer = MagicMock(return_value="artifact")

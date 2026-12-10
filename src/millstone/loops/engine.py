@@ -15,6 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Generic, TypeVar
 
+from millstone.agent_providers import AgentExecutionError
 from millstone.utils import progress
 
 T = TypeVar("T")  # The artifact type (e.g., str for code/plan)
@@ -93,13 +94,28 @@ class ArtifactReviewLoop(Generic[T, V]):
                         )
                 except Exception as e:
                     return LoopResult(
-                        False, error=f"Producer failed: {str(e)}", cycles=current_cycle
+                        False,
+                        last_artifact,
+                        last_verdict,
+                        error=f"Producer failed: {e}",
+                        cycles=current_cycle,
+                        feedback=feedback,
                     )
 
             # Step 2: Validate (Mechanical/Sanity)
             if self.validator:
                 progress(f"[{self.name}] Cycle {current_cycle}/{self.max_cycles}: Validating...")
-                valid, reason = self.validator(last_artifact)
+                try:
+                    valid, reason = self.validator(last_artifact)
+                except AgentExecutionError as e:
+                    return LoopResult(
+                        False,
+                        last_artifact,
+                        last_verdict,
+                        cycles=current_cycle,
+                        error=str(e),
+                        feedback=feedback,
+                    )
                 if not valid:
                     return LoopResult(
                         False,
@@ -114,7 +130,12 @@ class ArtifactReviewLoop(Generic[T, V]):
                 last_verdict = self.reviewer(last_artifact)
             except Exception as e:
                 return LoopResult(
-                    False, last_artifact, error=f"Reviewer failed: {str(e)}", cycles=current_cycle
+                    False,
+                    last_artifact,
+                    last_verdict,
+                    error=f"Reviewer failed: {e}",
+                    cycles=current_cycle,
+                    feedback=feedback,
                 )
 
             if self.terminal_status:
@@ -136,7 +157,12 @@ class ArtifactReviewLoop(Generic[T, V]):
 
                 # Optional completion step (e.g. commit)
                 if self.on_success:
-                    success = self.on_success(last_artifact, last_verdict)
+                    try:
+                        success = self.on_success(last_artifact, last_verdict)
+                    except AgentExecutionError as e:
+                        return LoopResult(
+                            False, last_artifact, last_verdict, cycles=current_cycle, error=str(e)
+                        )
                     if not success:
                         return LoopResult(
                             False,

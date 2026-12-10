@@ -316,6 +316,54 @@ class TestReviewerFeedbackForwarding:
 class TestPerRoleCliDispatch:
     """Correct binary is invoked per role when cli_builder != cli_reviewer."""
 
+    @pytest.mark.parametrize(
+        "empty_first,at_sanity", [(False, False), (True, False), (False, True)]
+    )
+    def test_claude_quota_failure_stops_before_review(
+        self, temp_repo, monkeypatch, capsys, empty_first, at_sanity
+    ):
+        claude = temp_repo / "claude-fixture"
+        codex = temp_repo / "codex-fixture"
+        monkeypatch.setenv("MILLSTONE_CLAUDE_EXECUTABLE", str(claude))
+        monkeypatch.setenv("MILLSTONE_CODEX_EXECUTABLE", str(codex))
+        reset_notice = "You've hit your 5-hour limit · resets 3:20pm (America/Los_Angeles)"
+        error = json.dumps(
+            {
+                "type": "result",
+                "subtype": "success",
+                "is_error": True,
+                "result": reset_notice,
+                "session_id": "unusable-session",
+            }
+        )
+        calls = []
+
+        def mock_run(cmd, **kwargs):
+            if Path(cmd[0]) == claude:
+                calls.append(cmd)
+                if at_sanity and len(calls) == 1:
+                    _make_file_change()(temp_repo)
+                    output = "Implemented the selected feature and staged it for mechanical checks."
+                else:
+                    output = "" if empty_first and len(calls) == 1 else error
+                return MagicMock(returncode=0, stdout=output, stderr="")
+            if Path(cmd[0]) == codex:
+                pytest.fail("A provider failure must stop the run before review")
+            return _original_subprocess_run(cmd, **kwargs)
+
+        tasklist = temp_repo / ".millstone" / "tasklist.md"
+        original_tasks = tasklist.read_bytes()
+        orch = Orchestrator(
+            cli_builder="claude", cli_reviewer="codex", max_tasks=1, retry_on_empty_response=True
+        )
+        with patch.object(orch, "preflight_checks"), patch("subprocess.run", side_effect=mock_run):
+            assert orch.run() == 1
+
+        assert len(calls) == (2 if empty_first or at_sanity else 1)
+        assert reset_notice in capsys.readouterr().out
+        assert orch._last_agent_session_id is None
+        assert tasklist.read_bytes() == original_tasks
+
     def test_per_role_cli_dispatch(self, temp_repo: Path, monkeypatch) -> None:
         """Codex builds in its sandbox, Claude reviews, and Millstone commits."""
         for binary in ("claude", "codex"):

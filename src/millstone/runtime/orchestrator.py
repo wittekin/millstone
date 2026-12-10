@@ -24,7 +24,13 @@ from pathlib import Path
 from typing import Any, cast
 
 from millstone import __version__
-from millstone.agent_providers import CLIProvider, CLIResult, get_provider, list_providers
+from millstone.agent_providers import (
+    AgentExecutionError,
+    CLIProvider,
+    CLIResult,
+    get_provider,
+    list_providers,
+)
 from millstone.artifact_providers.tk import TkTasklistProvider
 from millstone.artifacts.eval_manager import EvalManager
 from millstone.artifacts.evidence_store import (
@@ -1826,7 +1832,7 @@ class Orchestrator:
 
             if cli_name == "claude":
                 # Use the mockable run_claude_result method
-                return self.run_claude_result(
+                result = self.run_claude_result(
                     p,
                     model=model,
                     output_schema=output_schema,
@@ -1834,7 +1840,7 @@ class Orchestrator:
                     **kwargs,
                 )
             else:
-                return provider.run(
+                result = provider.run(
                     p,
                     model=model,
                     cwd=str(self.repo_dir),
@@ -1843,18 +1849,27 @@ class Orchestrator:
                     **kwargs,
                 )
 
+            self.log(
+                "response_received",
+                cli=cli_name,
+                output=result.output,
+                returncode=str(result.returncode),
+                stderr=result.stderr if result.stderr and result.stderr != result.output else None,
+            )
+            if result.error_message:
+                self._last_agent_session_id = None
+                self.log("cli_error", cli=cli_name, error=result.error_message)
+                suggestion = cli_error_guidance(result.returncode, result.error_message)
+                if suggestion:
+                    progress(f"  Suggestion: {suggestion}")
+                raise AgentExecutionError(
+                    f"{provider.name} ({canonical_role}): {result.error_message}"
+                )
+            return result
+
         result = execute_run(prompt, resume)
         if result.returncode == 0:
             self._last_agent_session_id = result.session_id
-
-        # Log response received
-        self.log(
-            "response_received",
-            cli=cli_name,
-            output=result.output,
-            returncode=str(result.returncode),
-            stderr=result.stderr if result.stderr and result.stderr != result.output else None,
-        )
 
         # Check for CLI errors
         if result.returncode != 0 and not result.stdout.strip():
@@ -4752,6 +4767,8 @@ class Orchestrator:
         sep = "━" * 42
         print(f"\n{sep}")
         print(f'━━━ Task Failed: "{task_title}" ━━━')
+        if error:
+            print(f"Reason: {error}")
         print()
 
         if last_builder_output is not None:
@@ -4825,7 +4842,7 @@ class Orchestrator:
                     "Suggestion: Revise the task description to clarify requirements,\n"
                     'or add acceptance criteria so the builder knows what "done" looks like.'
                 )
-        else:
+        elif last_verdict or not error:
             print(
                 "Suggestion: Revise the task description to clarify requirements,\n"
                 'or add acceptance criteria so the builder knows what "done" looks like.'
@@ -6359,7 +6376,7 @@ Remote backlog scoping (Jira / Linear / GitHub):
 
             executor = PipelineExecutor(pipeline, orchestrator, enforce_gates=not args.no_approve)
             sys.exit(executor.run(initial_items=items))
-        except PreflightError as e:
+        except (PreflightError, AgentExecutionError) as e:
             print(f"Error: {e}", file=sys.stderr)
             sys.exit(1)
         except Exception as e:
@@ -6507,7 +6524,7 @@ Remote backlog scoping (Jira / Linear / GitHub):
             sys.exit(0)
 
         sys.exit(orchestrator.run())
-    except PreflightError as e:
+    except (PreflightError, AgentExecutionError) as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
 
