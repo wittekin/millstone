@@ -280,11 +280,7 @@ _STUB_CLAUDE_SCRIPT = textwrap.dedent("""\
         print("claude stub 0.0.1")
         sys.exit(0)
 
-    prompt = ""
-    for i, a in enumerate(args):
-        if a == "-p" and i + 1 < len(args):
-            prompt = args[i + 1]
-            break
+    prompt = sys.stdin.read()
     schema_json = ""
     if "--json-schema" in args:
         idx = args.index("--json-schema") + 1
