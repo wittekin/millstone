@@ -285,12 +285,6 @@ class TestReviewerFeedbackForwarding:
 
         tasklist = temp_repo / ".millstone" / "tasklist.md"
 
-        def complete_and_commit(repo: Path) -> None:
-            content = tasklist.read_text(encoding="utf-8")
-            tasklist.write_text(content.replace("- [ ]", "- [x]", 1), encoding="utf-8")
-            subprocess.run(["git", "add", "-u"], cwd=repo, capture_output=True, check=True)
-            _do_commit(repo)
-
         stub_cli.add(
             role="author",
             output="Repaired scope and implementation.",
@@ -299,7 +293,7 @@ class TestReviewerFeedbackForwarding:
         stub_cli.add(role="author", output=proposal)
         stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
         stub_cli.add(role="reviewer", output=_APPROVED_JSON)
-        stub_cli.add(role="builder", output="Committed.", side_effect=complete_and_commit)
+        stub_cli.add(role="builder", output="Committed.", side_effect=_do_commit)
 
         resumed = Orchestrator(
             max_tasks=1, max_cycles=1, continue_run=True, allow_tasklist_fix=True, quiet=True
