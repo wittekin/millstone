@@ -183,6 +183,61 @@ class TestReviewerFeedbackForwarding:
         )
         assert "Add a regression test for the failing input." in second_author_prompt
 
+    def test_continue_after_review_cycle_limit(self, stub_cli: StubCli, temp_repo: Path) -> None:
+        stub_cli.add(role="author", side_effect=_make_file_change(), output="Implemented.")
+        stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
+        stub_cli.add(role="reviewer", output=_REQUEST_CHANGES_JSON)
+
+        first = Orchestrator(max_tasks=1, max_cycles=1)
+        with stub_cli.patch(first):
+            assert first.run() == 1
+
+        state_path = temp_repo / ".millstone" / "state.json"
+        checkpoint = state_path.read_bytes()
+        tasklist = temp_repo / ".millstone" / "tasklist.md"
+        tasklist_text = tasklist.read_text(encoding="utf-8")
+        assert "- [ ] Task 1: Do something" in tasklist_text
+
+        # A different pending task must never inherit the rejected working diff.
+        calls_before_resume = len(stub_cli.calls)
+        tasklist.write_text(tasklist_text.replace("Do something", "New task"), encoding="utf-8")
+        mismatched = Orchestrator(max_tasks=1, max_cycles=1, continue_run=True)
+        with stub_cli.patch(mismatched):
+            assert mismatched.run() == 1
+        assert len(stub_cli.calls) == calls_before_resume
+        assert state_path.read_bytes() == checkpoint
+        tasklist.write_text(tasklist_text, encoding="utf-8")
+
+        stub_cli.add(
+            role="author",
+            output="Revised.",
+            side_effect=_make_file_change(content="def f() -> None: pass\n"),
+        )
+        stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
+        stub_cli.add(role="reviewer", output=_APPROVED_JSON)
+        stub_cli.add(role="builder", output="Committed.", side_effect=_do_commit)
+
+        resumed = Orchestrator(max_tasks=1, max_cycles=1, continue_run=True)
+        with (
+            stub_cli.patch(resumed),
+            patch.object(
+                resumed._inner_loop_manager,
+                "mechanical_checks",
+                wraps=resumed._inner_loop_manager.mechanical_checks,
+            ) as checks,
+        ):
+            assert resumed.run() == 0
+
+        call = stub_cli.calls[calls_before_resume]
+        assert call.role == "author"
+        assert "- [ ] Task 1: Do something" in call.prompt
+        assert call.prompt.count("feature.py:1: missing type annotations") == 1
+        checks.assert_called_once()
+        assert checks.call_args.kwargs["skip_mechanical_checks"] is False
+        assert not state_path.exists()
+        assert (temp_repo / "feature.py").read_text(encoding="utf-8") == "def f() -> None: pass\n"
+        assert not resumed.git("status", "--porcelain").strip()
+
 
 class TestPerRoleCliDispatch:
     """Correct binary is invoked per role when cli_builder != cli_reviewer."""

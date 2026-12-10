@@ -6,6 +6,11 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+## [0.6.22] - 2026-12-10
+
+### Fixed
+- Preserve reviewer feedback when a task exhausts its review cycles. Resume revisions with `--continue` and rerun mechanical checks before approval.
+
 ## [0.6.21] - 2026-12-10
 
 ### Fixed
