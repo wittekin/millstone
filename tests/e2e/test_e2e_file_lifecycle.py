@@ -38,6 +38,8 @@ _PLAN_REVIEW_APPROVED = '{"verdict": "APPROVED", "feedback": [], "score": 9}'
 # Opportunity and design IDs derived from title slug
 _OPP_ID = "add-type-annotations"
 _DESIGN_ID = "add-type-annotations"
+_DESIGN_NOTE = "Missing annotations ≠ passing lint."
+_TASK_TITLE = "Stub task: add type annotations ≠ suppress warnings"
 
 # ---------------------------------------------------------------------------
 # Side-effect helpers
@@ -68,16 +70,17 @@ def _write_design(repo: Path) -> None:
         f"- **status**: draft\n"
         f"- **opportunity_ref**: {_OPP_ID}\n\n"
         f"---\n\n"
-        f"Add type annotations to all public functions in the codebase.\n"
+        f"Add type annotations to all public functions in the codebase.\n{_DESIGN_NOTE}\n",
+        encoding="utf-8",
     )
 
 
 def _write_task(repo: Path) -> None:
     """Append a single unchecked task to the tasklist."""
     tasklist_path = repo / ".millstone" / "tasklist.md"
-    content = tasklist_path.read_text()
-    content += "\n- [ ] Stub task: add type annotations\n"
-    tasklist_path.write_text(content)
+    content = tasklist_path.read_text(encoding="utf-8")
+    content += f"\n- [ ] {_TASK_TITLE}\n"
+    tasklist_path.write_text(content, encoding="utf-8")
 
 
 def _make_code_change(repo: Path) -> None:
@@ -89,9 +92,9 @@ def _make_code_change(repo: Path) -> None:
 def _commit_with_tick(repo: Path) -> None:
     """Tick the first unchecked task, stage all changes, and commit."""
     tasklist_path = repo / ".millstone" / "tasklist.md"
-    content = tasklist_path.read_text()
+    content = tasklist_path.read_text(encoding="utf-8")
     content = content.replace("- [ ]", "- [x]", 1)
-    tasklist_path.write_text(content)
+    tasklist_path.write_text(content, encoding="utf-8")
     subprocess.run(["git", "add", "-A"], cwd=repo, capture_output=True, check=False)
     subprocess.run(
         ["git", "commit", "-m", "Stub: add type annotations"],
@@ -157,11 +160,16 @@ class TestFullFileProviderCycle:
         )
         stub_cli.add(role="author", output=_PLAN_REVIEW_APPROVED)
 
+        def make_unicode_code_change(repo: Path) -> None:
+            _make_code_change(repo)
+            with (repo / "annotated.py").open("a", encoding="utf-8") as code:
+                code.write(f"\n# {_DESIGN_NOTE}\n")
+
         # --- Inner loop ---
         stub_cli.add(
             role="author",
             output="Implementation done.",
-            side_effect=_make_code_change,
+            side_effect=make_unicode_code_change,
         )
         stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
         stub_cli.add(role="reviewer", output=_APPROVED_JSON)
@@ -176,6 +184,7 @@ class TestFullFileProviderCycle:
             approve_designs=False,
             approve_plans=False,
             review_designs=False,
+            log_diff_mode="summary",
             task_constraints={
                 "require_tests": False,
                 "require_criteria": False,
@@ -191,6 +200,11 @@ class TestFullFileProviderCycle:
             orch.cleanup()
 
         assert exit_code == 0, f"Expected exit 0, got {exit_code}"
+        assert any(
+            _DESIGN_NOTE in call.prompt for call in stub_cli.calls if call.role == "reviewer"
+        )
+        assert any(_DESIGN_NOTE in call.prompt for call in stub_cli.calls if call.role == "author")
+        assert _DESIGN_NOTE in orch.log_file.with_suffix(".patch").read_text(encoding="utf-8")
 
         # (a) opportunities.md created and non-empty
         opp_file = empty_repo / ".millstone" / "opportunities.md"
@@ -204,10 +218,9 @@ class TestFullFileProviderCycle:
         assert design_files, "No design files found under .millstone/designs/"
 
         # (c) the planned task is marked complete in tasklist.md
-        planned_task_title = "Stub task: add type annotations"
-        tasklist_content = (empty_repo / ".millstone" / "tasklist.md").read_text()
-        assert f"- [x] {planned_task_title}" in tasklist_content, (
-            f"Expected planned task '{planned_task_title}' to be completed (- [x]) "
+        tasklist_content = (empty_repo / ".millstone" / "tasklist.md").read_text(encoding="utf-8")
+        assert f"- [x] {_TASK_TITLE}" in tasklist_content, (
+            f"Expected planned task '{_TASK_TITLE}' to be completed (- [x]) "
             f"in tasklist:\n{tasklist_content}"
         )
 

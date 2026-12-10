@@ -39,7 +39,7 @@ from millstone.policy.reference_integrity import (
 )
 from millstone.policy.schemas import DesignReviewResult
 from millstone.prompts.utils import apply_provider_placeholders
-from millstone.utils import progress
+from millstone.utils import progress, read_project_text
 
 # Bootstrap MCP provider registration so that config-driven opt-in
 # (tasklist_provider = "mcp" / design_provider = "mcp" in .millstone/config.toml)
@@ -337,7 +337,7 @@ class OuterLoopManager:
         if not roadmap_path.exists():
             return None
 
-        content = roadmap_path.read_text()
+        content = read_project_text(roadmap_path)
         # Find the first line matching: - [ ] **Title**: Description
         # Or just - [ ] Task
         match = re.search(r"^- \[ \] (.*)", content, re.MULTILINE)
@@ -359,14 +359,14 @@ class OuterLoopManager:
         if not roadmap_path.exists():
             return
 
-        content = roadmap_path.read_text()
+        content = read_project_text(roadmap_path)
         # Escaping goal_text for regex
         escaped_goal = re.escape(goal_text)
         pattern = rf"^- \[ \] {escaped_goal}"
         replacement = f"- [x] {goal_text}"
 
         new_content = re.sub(pattern, replacement, content, flags=re.MULTILINE)
-        roadmap_path.write_text(new_content)
+        roadmap_path.write_text(new_content, encoding="utf-8")
         progress(f"Marked roadmap goal as complete: {goal_text[:50]}...")
 
     # =========================================================================
@@ -387,7 +387,7 @@ class OuterLoopManager:
         self._cycle_start_time = datetime.now()
 
         # Write header
-        with self.cycle_log_file.open("w") as f:
+        with self.cycle_log_file.open("w", encoding="utf-8") as f:
             f.write(f"=== Cycle Started: {self._cycle_start_time.isoformat()} ===\n\n")
 
     def _cycle_log(self, phase: str, message: str) -> None:
@@ -401,7 +401,7 @@ class OuterLoopManager:
             return
 
         timestamp = datetime.now().strftime("%H:%M:%S")
-        with self.cycle_log_file.open("a") as f:
+        with self.cycle_log_file.open("a", encoding="utf-8") as f:
             f.write(f"[{timestamp}] {phase}: {message}\n")
 
     def _cycle_log_complete(self, status: str) -> None:
@@ -413,7 +413,7 @@ class OuterLoopManager:
         if self.cycle_log_file is None:
             return
 
-        with self.cycle_log_file.open("a") as f:
+        with self.cycle_log_file.open("a", encoding="utf-8") as f:
             f.write(f"\n=== Cycle Completed: {status} ===\n")
 
     # =========================================================================
@@ -725,11 +725,11 @@ class OuterLoopManager:
         # When staging is active, read from the staging file instead of MCP.
         staging_path = getattr(self.opportunity_provider, "_staging_path", None)
         if staging_path is not None and Path(staging_path).exists():
-            return Path(staging_path).read_text()
+            return read_project_text(Path(staging_path))
         if hasattr(self.opportunity_provider, "path"):
             path = self.opportunity_provider.path
             if path.exists():
-                return path.read_text()
+                return read_project_text(path)
         # Fallback: format from list
         opps = self.opportunity_provider.list_opportunities()
         if not opps:
@@ -843,7 +843,7 @@ These issues were detected by automated tools. Consider them high-confidence opp
         goals_file_path = self.repo_dir / "goals.md"
         goals_used = False
         if goals_file_path.exists():
-            goals_content = goals_file_path.read_text()
+            goals_content = read_project_text(goals_file_path)
             goals_section = f"""## Project Goals
 
 The following goals are defined for this project. Prioritize opportunities that advance these goals.
@@ -864,7 +864,7 @@ The following goals are defined for this project. Prioritize opportunities that 
             if not issues_path.is_absolute():
                 issues_path = self.repo_dir / issues_path
             if issues_path.exists():
-                issues_content = issues_path.read_text()
+                issues_content = read_project_text(issues_path)
                 issues_section = f"""## Known Issues
 
 The following issues have been reported. Consider these alongside your codebase scan. If a known issue matches something you find during the scan, note "Confirms reported issue" rather than listing it as a separate finding.
@@ -1524,7 +1524,7 @@ When addressing similar areas, try a different approach than what caused the reg
                 print(f"Design file not found: {design_path}")
                 return result
         else:
-            design_content = design_file.read_text()
+            design_content = read_project_text(design_file)
 
         # Load and substitute the review prompt
         review_prompt = load_prompt_callback("review_design_prompt.md")
@@ -1723,7 +1723,7 @@ When addressing similar areas, try a different approach than what caused the reg
         if not design_file.is_absolute():
             design_file = self.repo_dir / design_file
         if design_file.exists():
-            design_content = design_file.read_text()
+            design_content = read_project_text(design_file)
         else:
             design = self.design_provider.get_design(design_file.stem)
             design_content = design.body if design is not None else "Design file not found."
@@ -2165,7 +2165,7 @@ When addressing similar areas, try a different approach than what caused the reg
         if run_agent_callback is None:
             raise ValueError("run_agent_callback is required")
 
-        design_content = design_file.read_text() if design_file.exists() else design.body
+        design_content = read_project_text(design_file) if design_file.exists() else design.body
 
         # Reset rollback baseline so this session's initial state is captured,
         # not a stale baseline from a previous planning run.

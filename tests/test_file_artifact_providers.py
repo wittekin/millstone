@@ -3,6 +3,8 @@
 TDD: tests written before implementation to confirm red → green.
 """
 
+import io
+
 import pytest
 
 # ---------------------------------------------------------------------------
@@ -794,6 +796,28 @@ class TestFileDesignProviderCanonicalFormat:
         provider = FileDesignProvider(d)
         designs = provider.list_designs()
         assert designs[0].status == DesignStatus.approved
+
+    def test_update_status_preserves_legacy_design_text(self, tmp_path, monkeypatch):
+        from millstone.artifact_providers.file import FileDesignProvider
+        from millstone.artifacts.models import DesignStatus
+
+        design = tmp_path / "resume.md"
+        design.write_text(
+            "# Résumé\n\n- **design_id**: resume\n- **status**: draft\n\n---\n\nRésumé details.\n",
+            encoding="cp1252",
+        )
+        with monkeypatch.context() as legacy_locale:
+            legacy_locale.setattr(
+                io,
+                "text_encoding",
+                lambda encoding, *_: "cp1252" if encoding in (None, "locale") else encoding,
+            )
+            provider = FileDesignProvider(tmp_path)
+            provider.update_design_status("resume", DesignStatus.approved)
+
+        result = design.read_text(encoding="utf-8")
+        assert "**status**: approved" in result
+        assert "Résumé details." in result
 
     def test_multiple_designs_listed(self, tmp_path):
         """Multiple design files are all listed."""

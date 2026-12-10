@@ -386,7 +386,8 @@ class GeminiProvider(CLIProvider):
             result = subprocess.run(
                 self._launch_command(cmd),
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 cwd=cwd,
             )
             combined_output = self._combine_output(result.stdout, result.stderr)
@@ -596,7 +597,8 @@ class OpenCodeProvider(CLIProvider):
         result = subprocess.run(
             self._launch_command(cmd),
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             cwd=cwd,
         )
 

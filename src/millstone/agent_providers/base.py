@@ -80,7 +80,8 @@ class CLIProvider(ABC):
         result = subprocess.run(
             self._launch_command(cmd),
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             cwd=cwd,
         )
 
@@ -102,7 +103,8 @@ class CLIProvider(ABC):
             result = subprocess.run(
                 self._launch_command(self.version_command()),
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
             )
             if result.returncode == 0:
                 version = result.stdout.strip() or result.stderr.strip()

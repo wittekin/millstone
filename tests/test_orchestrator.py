@@ -3,6 +3,7 @@
 import contextlib
 import copy
 import importlib
+import io
 import json
 import logging
 import subprocess
@@ -1171,6 +1172,25 @@ class TestOutputSummarizationInLog:
             # Check that main log references the full output path
             log_content = orch.log_file.read_text()
             assert "full_output_path" in log_content
+        finally:
+            orch.cleanup()
+
+    def test_unicode_log_output_with_legacy_locale(self, temp_repo, monkeypatch):
+        orch = Orchestrator(log_verbosity="normal", log_diff_mode="summary")
+        try:
+            output = "Résumé ≠ draft\n" + "Review detail\n" * 1100
+            diff = "diff --git a/note.md b/note.md\n@@ -1 +1 @@\n-draft\n+Score ≥ 1\n"
+            with monkeypatch.context() as legacy_locale:
+                legacy_locale.setattr(
+                    io, "text_encoding", lambda encoding, *_: encoding or "cp1252"
+                )
+                orch.log("response_received", output=output, diff=diff)
+
+            full_dir = orch.log_file.parent / f"{orch.log_file.stem}_full"
+            (full_path,) = full_dir.glob("*_response_received.txt")
+            assert full_path.read_text(encoding="utf-8") == output
+            assert "Résumé ≠ draft" in orch.log_file.read_text(encoding="utf-8")
+            assert diff in orch.log_file.with_suffix(".patch").read_text(encoding="utf-8")
         finally:
             orch.cleanup()
 

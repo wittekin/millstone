@@ -79,7 +79,13 @@ class EvalManager:
         Raises subprocess.CalledProcessError on nonzero exit code so that
         a failed ``git rev-parse`` is never silently treated as empty output.
         """
-        result = subprocess.run(["git", *args], capture_output=True, text=True, cwd=self.repo_dir)
+        result = subprocess.run(
+            ["git", *args],
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            cwd=self.repo_dir,
+        )
         if result.returncode != 0:
             raise subprocess.CalledProcessError(
                 result.returncode, result.args, result.stdout, result.stderr

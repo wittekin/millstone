@@ -27,6 +27,7 @@ from millstone.artifacts.models import (
     TaskStatus,
 )
 from millstone.artifacts.tasklist import TasklistManager
+from millstone.utils import read_project_text
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -94,7 +95,7 @@ class FileOpportunityProvider(OpportunityProviderBase):
     def list_opportunities(self) -> list[Opportunity]:
         if not self.path.exists():
             return []
-        content = self.path.read_text()
+        content = read_project_text(self.path)
         if not content.strip():
             return []
         checklist = self._parse_checklist(content)
@@ -113,20 +114,20 @@ class FileOpportunityProvider(OpportunityProviderBase):
         opportunity.validate()
         block = self._to_checklist_block(opportunity)
         if self.path.exists():
-            existing = self.path.read_text()
+            existing = read_project_text(self.path)
             if existing and not existing.endswith("\n"):
                 existing += "\n"
             sep = "\n" if existing.strip() else ""
-            self.path.write_text(existing + sep + block + "\n")
+            self.path.write_text(existing + sep + block + "\n", encoding="utf-8")
         else:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.path.write_text(block + "\n")
+            self.path.write_text(block + "\n", encoding="utf-8")
 
     def update_opportunity_status(self, opportunity_id: str, status: OpportunityStatus) -> None:
         """Mutate checkbox and Status: metadata in-place."""
         if not self.path.exists():
             raise FileNotFoundError(f"opportunities file not found: {self.path}")
-        content = self.path.read_text()
+        content = read_project_text(self.path)
         lines = content.splitlines(keepends=True)
         i = 0
         while i < len(lines):
@@ -153,7 +154,7 @@ class FileOpportunityProvider(OpportunityProviderBase):
 
                 if entry_id == opportunity_id:
                     self._apply_status_to_block(lines, block_start, block_end, status)
-                    self.path.write_text("".join(lines))
+                    self.path.write_text("".join(lines), encoding="utf-8")
                     return
 
                 i = block_end
@@ -423,25 +424,25 @@ class FileDesignProvider(DesignProviderBase):
         design.validate()
         self.path.mkdir(parents=True, exist_ok=True)
         f = self.path / f"{design.design_id}.md"
-        f.write_text(self._to_canonical(design))
+        f.write_text(self._to_canonical(design), encoding="utf-8")
 
     def update_design_status(self, design_id: str, status: DesignStatus) -> None:
         """Rewrite the status line in-place; body is untouched."""
         f = self.path / f"{design_id}.md"
         if not f.exists():
             raise FileNotFoundError(f"design file not found: {f}")
-        content = f.read_text()
+        content = read_project_text(f)
 
         # Canonical format: - **status**: <value>
         canonical_pat = re.compile(r"^(- \*\*status\*\*: )(.+)$", re.MULTILINE)
         if canonical_pat.search(content):
-            f.write_text(canonical_pat.sub(rf"\g<1>{status.value}", content))
+            f.write_text(canonical_pat.sub(rf"\g<1>{status.value}", content), encoding="utf-8")
             return
 
         # Legacy format: Status: <value>
         legacy_pat = re.compile(r"^(Status: )(.+)$", re.MULTILINE)
         if legacy_pat.search(content):
-            f.write_text(legacy_pat.sub(rf"\g<1>{status.value}", content))
+            f.write_text(legacy_pat.sub(rf"\g<1>{status.value}", content), encoding="utf-8")
             return
 
         raise ValueError(f"no status line found in design file: {f}")
@@ -451,7 +452,7 @@ class FileDesignProvider(DesignProviderBase):
     # ------------------------------------------------------------------
 
     def _parse_file(self, f: Path) -> Design | None:
-        content = f.read_text()
+        content = read_project_text(f)
         design = self._parse_canonical(f.stem, content)
         if design is None:
             design = self._parse_legacy(f.stem, content)
@@ -591,7 +592,7 @@ class FileTasklistProvider(TasklistProviderBase):
     def list_tasks(self) -> list[TasklistItem]:
         if not self.path.exists():
             return []
-        content = self.path.read_text()
+        content = read_project_text(self.path)
         if not content.strip():
             return []
         return self._parse_tasks(content)
@@ -611,14 +612,14 @@ class FileTasklistProvider(TasklistProviderBase):
         blocks = [self._to_checklist_block(t) for t in tasks]
         new_text = "\n\n".join(blocks) + "\n"
         if self.path.exists():
-            existing = self.path.read_text()
+            existing = read_project_text(self.path)
             if existing and not existing.endswith("\n"):
                 existing += "\n"
             sep = "\n" if existing.strip() else ""
-            self.path.write_text(existing + sep + new_text)
+            self.path.write_text(existing + sep + new_text, encoding="utf-8")
         else:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.path.write_text(new_text)
+            self.path.write_text(new_text, encoding="utf-8")
 
     def update_task(self, task: TasklistItem) -> None:
         """Replace one existing task block in place by task_id."""
@@ -626,7 +627,7 @@ class FileTasklistProvider(TasklistProviderBase):
         if not self.path.exists():
             raise FileNotFoundError(f"tasklist file not found: {self.path}")
 
-        content = self.path.read_text()
+        content = read_project_text(self.path)
         task_pattern = r"^- \[([ x])\] (.+(?:\n(?:  .+))*)"
         matches = list(re.finditer(task_pattern, content, re.MULTILINE | re.IGNORECASE))
         target_index = self._mgr._resolve_task_index_by_id(
@@ -640,7 +641,7 @@ class FileTasklistProvider(TasklistProviderBase):
         match = matches[target_index]
         replacement = self._to_checklist_block(task)
         new_content = content[: match.start()] + replacement + content[match.end() :]
-        self.path.write_text(new_content)
+        self.path.write_text(new_content, encoding="utf-8")
 
     def update_task_status(self, task_id: str, status: TaskStatus) -> None:
         """Update task status; only todo→done is supported via TasklistManager."""
@@ -661,12 +662,12 @@ class FileTasklistProvider(TasklistProviderBase):
         """Return full tasklist content for provider-agnostic rollback."""
         if not self.path.exists():
             raise FileNotFoundError(f"tasklist file not found: {self.path}")
-        return self.path.read_text()
+        return read_project_text(self.path)
 
     def restore_snapshot(self, content: str) -> None:
         """Restore full tasklist content from a previous snapshot."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(content)
+        self.path.write_text(content, encoding="utf-8")
 
     def get_prompt_placeholders(self) -> dict[str, str]:
         """Return placeholder instructions referencing this provider's file path."""
