@@ -4803,14 +4803,15 @@ class Orchestrator:
         print(f"Log: {self.log_file}")
         print(sep)
 
-    def _remaining_count(self, task_num: int) -> int | str:
-        """Return remaining task count, or 'unknown' for MCP providers."""
-        from millstone.artifact_providers.mcp import MCPTasklistProvider
+    def _remaining_count(self) -> int | str:
+        """Count unfinished local tasks without issuing remote requests at exit."""
+        from millstone.artifact_providers.file import FileTasklistProvider
 
         provider = self._outer_loop_manager.tasklist_provider
-        if isinstance(provider, MCPTasklistProvider):
-            return "unknown"
-        return self.max_tasks - task_num
+        if isinstance(provider, (FileTasklistProvider, TkTasklistProvider)):
+            with contextlib.suppress(OSError, ValueError):
+                return sum(task.status != TaskStatus.done for task in provider.list_tasks())
+        return "unknown"
 
     def _print_run_summary(
         self,
@@ -5090,7 +5091,7 @@ class Orchestrator:
                             1,
                             "startup_compaction_failed",
                             run_start_time,
-                            remaining="unknown",
+                            remaining=self._remaining_count(),
                         )
                         return 1
 
@@ -5156,22 +5157,28 @@ class Orchestrator:
             for task_num in range(1, self.max_tasks + 1):
                 # Check if there are remaining tasks before starting
                 if not self.has_remaining_tasks():
-                    progress(
-                        f"=== NO MORE TASKS === All tasklist tasks complete ({tasks_completed} this run)"
-                    )
+                    remaining = self._remaining_count()
+                    reason = "no_remaining_tasks"
+                    if isinstance(remaining, int) and remaining > 0:
+                        reason = "no_runnable_tasks"
+                        progress(f"=== NO RUNNABLE TASKS === {remaining} unfinished task(s)")
+                    else:
+                        progress(
+                            f"=== NO MORE TASKS === All tasklist tasks complete ({tasks_completed} this run)"
+                        )
                     self.log(
                         "run_completed",
                         result="SUCCESS",
-                        reason="no_remaining_tasks",
+                        reason=reason,
                         tasks_completed=str(tasks_completed),
                     )
                     self.clear_state()  # Clear state on success
                     self._print_run_summary(
                         tasks_completed,
                         tasks_failed,
-                        "no_remaining_tasks",
+                        reason,
                         run_start_time,
-                        remaining=0,
+                        remaining=remaining,
                     )
                     return 0
 
@@ -5204,7 +5211,7 @@ class Orchestrator:
                                 tasks_failed + 1,
                                 "inter_task_compaction_failed",
                                 run_start_time,
-                                remaining=self._remaining_count(task_num),
+                                remaining=self._remaining_count(),
                             )
                             return 1
                 else:
@@ -5222,7 +5229,7 @@ class Orchestrator:
                             tasks_failed,
                             "decision_gate",
                             run_start_time,
-                            remaining=self._remaining_count(task_num),
+                            remaining=self._remaining_count(),
                         )
                         return DECISION_GATE_EXIT_CODE
                     progress(f"=== HALTED after {tasks_completed} task(s) ===")
@@ -5236,7 +5243,7 @@ class Orchestrator:
                         tasks_failed,
                         "halted",
                         run_start_time,
-                        remaining=self._remaining_count(task_num),
+                        remaining=self._remaining_count(),
                     )
                     return 1
 
@@ -5250,7 +5257,11 @@ class Orchestrator:
             )
             self.clear_state()  # Clear state on success
             self._print_run_summary(
-                tasks_completed, tasks_failed, "max_tasks_reached", run_start_time, remaining=0
+                tasks_completed,
+                tasks_failed,
+                "max_tasks_reached",
+                run_start_time,
+                remaining=self._remaining_count(),
             )
             return 0
 
