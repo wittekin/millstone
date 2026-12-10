@@ -17,7 +17,7 @@ import re
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from importlib.resources import files
 from pathlib import Path
@@ -62,6 +62,7 @@ from millstone.policy.schemas import (
     ReviewDecision,
     ReviewStatus,
     parse_design_review,
+    parse_review_decision,
     parse_task_repair_proposal,
 )
 from millstone.runtime.context import ContextManager
@@ -1095,6 +1096,7 @@ class Orchestrator:
             "selected_task_item",
             "review_feedback",
             "review_direct_task",
+            "task_impossible_review",
         }
         snapshot = {k: state.get(k) for k in keys if state.get(k) is not None}
         self._resumed_task_state = snapshot or None
@@ -4102,6 +4104,21 @@ class Orchestrator:
             progress("The task awaiting review revisions no longer matches the selected task.")
             return False
 
+        impossible_review = resume_state.get("task_impossible_review")
+        if impossible_review is not None:
+            if not self._tasklist_fix_allowed():
+                progress(
+                    "The selected task requires repair. Resume with: "
+                    "millstone --continue --allow-tasklist-fix"
+                )
+                return False
+            decision = parse_review_decision(json.dumps(impossible_review))
+            if decision is None or decision.status != ReviewStatus.TASK_IMPOSSIBLE:
+                progress("The saved task repair checkpoint is invalid.")
+                return False
+            self._task_impossible_decision = decision
+            self._tasklist_fix_scope_active = True
+
         tasklist_provider = self._outer_loop_manager.tasklist_provider
         pending_file_task = None
         if (
@@ -4254,7 +4271,12 @@ class Orchestrator:
                     f"{self._task_prefix()} Cycle {self.cycle + 1}/{self.max_cycles}: Applying fixes..."
                 )
                 msg = self._build_scoped_feedback_prompt(feedback)
-                if review_feedback is not None and self.cycle == 0 and not self.builder_session_id:
+                if (
+                    review_feedback is not None
+                    and self.cycle == 0
+                    and not self.builder_session_id
+                    and not self._tasklist_fix_enabled()
+                ):
                     task_prompt = (
                         self.get_task_prompt() if self.task else self.get_tasklist_prompt()
                     )
@@ -4687,13 +4709,19 @@ class Orchestrator:
                 reason = "task_impossible"
             else:
                 reason = loop_state["failure_reason"] or result.error or "Unknown failure"
-                if result.feedback and result.verdict:
-                    self.save_state(
-                        "Review revisions pending",
-                        review_feedback=result.feedback,
-                        review_direct_task=bool(self.task),
-                    )
-                    progress("Review feedback saved. Resume with: millstone --continue")
+            last_feedback = result.feedback
+            if reason == "task_impossible" and self._supports_tasklist_fix() and result.verdict:
+                last_feedback = result.verdict.feedback
+            if last_feedback and result.verdict:
+                impossible_review = self._task_impossible_decision
+                self.save_state(
+                    "Task repair pending" if impossible_review else "Review revisions pending",
+                    review_feedback=last_feedback,
+                    review_direct_task=bool(self.task),
+                    task_impossible_review=asdict(impossible_review) if impossible_review else None,
+                )
+                resume_flags = " --allow-tasklist-fix" if impossible_review else ""
+                progress(f"Review feedback saved. Resume with: millstone --continue{resume_flags}")
             self.save_task_metrics(task_text, reason.lower().replace(" ", "_"), self.cycle)
             self.log("run_completed", result=reason.upper(), cycles=str(self.cycle))
             review_summary = result.verdict.feedback if result.verdict else None
