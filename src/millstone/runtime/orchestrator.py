@@ -3933,6 +3933,8 @@ class Orchestrator:
         Returns:
             True if task was approved and committed, False otherwise.
         """
+        from millstone.artifact_providers.file import FileTasklistProvider
+
         self._capability_gate.assert_permitted(CapabilityTier.C1_LOCAL_WRITE)
 
         # Reset per-task state
@@ -3994,8 +3996,6 @@ class Orchestrator:
             # For remote-backed providers (MCP, beads, jira, ...) derive task
             # title and ID from the provider directly. Prefer ready-aware
             # filtering when available so blocked tasks are skipped.
-            from millstone.artifact_providers.file import FileTasklistProvider
-
             provider = self._outer_loop_manager.tasklist_provider
             if not isinstance(provider, FileTasklistProvider):
                 # Use list_ready_tasks() when the provider supports it
