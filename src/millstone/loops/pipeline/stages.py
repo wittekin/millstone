@@ -108,9 +108,14 @@ class DesignStage:
             kwargs: dict = {"opportunity": title}
             if opp_id:
                 kwargs["opportunity_id"] = opp_id
+            revision = item.metadata.get("design_revision")
+            if revision:
+                kwargs["revision"] = revision
 
             result = self._orch.run_design(**kwargs)
             if not result.get("success"):
+                if result.get("design_revision"):
+                    item.metadata["design_revision"] = result["design_revision"]
                 return StageResult(
                     success=False,
                     outputs=outputs,

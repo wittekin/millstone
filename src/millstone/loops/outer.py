@@ -15,6 +15,7 @@ import shutil
 import subprocess
 from collections.abc import Callable
 from datetime import datetime, timezone
+from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -37,7 +38,7 @@ from millstone.policy.reference_integrity import (
     ReferenceIntegrityChecker,
     ReferenceIntegrityError,
 )
-from millstone.policy.schemas import DesignReviewResult
+from millstone.policy.schemas import DesignReviewResult, parse_design_review
 from millstone.prompts.utils import apply_provider_placeholders
 from millstone.utils import progress, read_project_text
 
@@ -1098,6 +1099,8 @@ When addressing similar areas, try a different approach than what caused the reg
         run_agent_callback: Callable[..., str] | None = None,
         reviewer_callback: Callable[..., str] | None = None,
         log_callback: Callable[..., None] | None = None,
+        *,
+        revision: dict[str, str] | None = None,
     ) -> dict:
         """Run design agent to create an implementation spec for an opportunity.
 
@@ -1155,6 +1158,7 @@ When addressing similar areas, try a different approach than what caused the reg
                 run_agent_callback=run_agent_callback,
                 reviewer_callback=reviewer_callback,
                 log_callback=log_callback,
+                revision=revision,
                 staging_active=staging_active,
                 staging_path=staging_path,
             )
@@ -1169,6 +1173,7 @@ When addressing similar areas, try a different approach than what caused the reg
         run_agent_callback: Callable[..., str],
         reviewer_callback: Callable[..., str] | None,
         log_callback: Callable[..., None] | None,
+        revision: dict[str, str] | None = None,
         staging_active: bool = False,
         staging_path: Path | None = None,
     ) -> dict:
@@ -1201,7 +1206,16 @@ When addressing similar areas, try a different approach than what caused the reg
 
         if reviewer_callback is not None:
             # Wrap design generation in ArtifactReviewLoop with explicit reviewer role.
-            detected_design_id: list[str | None] = [None]
+            draft_id = revision.get("design_id") if revision else None
+            if draft_id not in existing_design_bodies:
+                draft_id = None
+            detected_design_id = draft_id
+            reviewed_fingerprint = None
+
+            def design_ref(design_id: str) -> str:
+                if isinstance(_detect_provider, FileDesignProvider):
+                    return str(_detect_provider.path / f"{design_id}.md")
+                return design_id
 
             def _find_new_or_revised_design() -> object:
                 current = _detect_provider.list_designs()
@@ -1221,42 +1235,51 @@ When addressing similar areas, try a different approach than what caused the reg
                 return new[0] if new else None
 
             def produce_design(feedback=None):
+                nonlocal detected_design_id
                 if feedback is None:
                     run_agent_callback(design_prompt)
                 else:
                     design_content = ""
-                    if detected_design_id[0]:
-                        d = _detect_provider.get_design(detected_design_id[0])
+                    if detected_design_id:
+                        d = _detect_provider.get_design(detected_design_id)
                         if d:
                             design_content = d.body
                     fix_prompt = load_prompt_callback("design_fix_prompt.md")
                     fix_prompt = fix_prompt.replace("{{OPPORTUNITY}}", opportunity)
+                    fix_prompt = fix_prompt.replace(
+                        "{{DESIGN_REF}}",
+                        design_ref(detected_design_id) if detected_design_id else "",
+                    )
                     fix_prompt = fix_prompt.replace("{{DESIGN_CONTENT}}", design_content)
                     fix_prompt = fix_prompt.replace("{{FEEDBACK}}", feedback)
                     fix_prompt = apply_provider_placeholders(fix_prompt, design_placeholders)
                     run_agent_callback(fix_prompt)
                 # Detect design only on first pass; fix passes reuse the cached ID.
-                if detected_design_id[0] is None:
+                if detected_design_id is None:
                     found = _find_new_or_revised_design()
                     if found is not None:
-                        detected_design_id[0] = found.design_id
-                if detected_design_id[0] is None:
-                    return None
-                if isinstance(_detect_provider, FileDesignProvider):
-                    return str(_detect_provider.path / f"{detected_design_id[0]}.md")
-                return detected_design_id[0]
+                        detected_design_id = found.design_id
+                return design_ref(detected_design_id) if detected_design_id else None
 
             def review_design_for_loop(design_path_or_id):
+                nonlocal reviewed_fingerprint
                 if design_path_or_id is None:
                     return {
                         "approved": False,
                         "verdict": "NEEDS_REVISION",
                         "feedback": "No design was created or detected",
                     }
+                draft = (
+                    _detect_provider.get_design(detected_design_id) if detected_design_id else None
+                )
+                reviewed_fingerprint = (
+                    sha256(draft.body.encode("utf-8")).hexdigest() if draft else None
+                )
                 review_result = self.review_design(
                     design_path=design_path_or_id,
                     load_prompt_callback=load_prompt_callback,
                     run_agent_callback=reviewer_callback,
+                    parse_design_review_callback=parse_design_review,
                 )
                 # Ensure a 'feedback' key exists for the loop's feedback extraction.
                 if "feedback" not in review_result:
@@ -1276,17 +1299,31 @@ When addressing similar areas, try a different approach than what caused the reg
                 is_approved=lambda v: isinstance(v, dict) and v.get("approved") is True,
                 max_cycles=self.max_cycles,
             )
-            loop_result = loop.run()
+            initial_artifact = None
+            initial_feedback = None
+            if revision and draft_id:
+                current_fingerprint = sha256(
+                    existing_design_bodies[draft_id].encode("utf-8")
+                ).hexdigest()
+                if current_fingerprint == revision.get("body_sha256") and revision.get("feedback"):
+                    initial_feedback = revision["feedback"]
+                else:
+                    # A manually updated draft needs a fresh review before applying feedback.
+                    initial_artifact = design_ref(draft_id)
+            loop_result = loop.run(
+                initial_artifact=initial_artifact,
+                initial_feedback=initial_feedback,
+            )
 
-            if loop_result.success and detected_design_id[0]:
-                new_design = _detect_provider.get_design(detected_design_id[0])
+            if loop_result.success and detected_design_id:
+                new_design = _detect_provider.get_design(detected_design_id)
                 if new_design:
                     checker = ReferenceIntegrityChecker(
                         opportunity_provider=self.opportunity_provider,
                         design_provider=_detect_provider,
                     )
                     try:
-                        checker.check_design(new_design)
+                        checker.check_design(new_design, require_opportunity=bool(opportunity_id))
                     except ReferenceIntegrityError as exc:
                         if log_callback:
                             log_callback(
@@ -1346,12 +1383,19 @@ When addressing similar areas, try a different approach than what caused the reg
             print()
             print("=== Design Failed ===")
             print(error_msg)
-            return {
+            failed: dict[str, Any] = {
                 "success": False,
                 "design_file": None,
-                "design_id": detected_design_id[0],
+                "design_id": detected_design_id,
                 "error": error_msg,
             }
+            if detected_design_id and reviewed_fingerprint and loop_result.feedback:
+                failed["design_revision"] = {
+                    "design_id": detected_design_id,
+                    "body_sha256": reviewed_fingerprint,
+                    "feedback": loop_result.feedback,
+                }
+            return failed
 
         # Single-pass path: reviewer_callback is None
         output = run_agent_callback(design_prompt)
@@ -1385,7 +1429,7 @@ When addressing similar areas, try a different approach than what caused the reg
                 design_provider=_detect_provider,
             )
             try:
-                checker.check_design(new_design)
+                checker.check_design(new_design, require_opportunity=bool(opportunity_id))
             except ReferenceIntegrityError as exc:
                 if log_callback:
                     log_callback(

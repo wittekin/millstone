@@ -7,6 +7,7 @@ Read the relevant repo material first. Evaluate at least two viable approaches, 
 {{DESIGN_WRITE_INSTRUCTIONS}}
 
 Do not change `design_id`.
+Leave `opportunity_ref` blank if the objective has no opportunity ID.
 Use this structure:
 
 ```markdown

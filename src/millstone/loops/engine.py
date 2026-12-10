@@ -31,6 +31,7 @@ class LoopResult(Generic[T, V]):
     cycles: int = 0
     duration_ms: int = 0
     error: str | None = None
+    feedback: str | None = None
 
 
 @dataclass
@@ -57,33 +58,43 @@ class ArtifactReviewLoop(Generic[T, V]):
     on_success: Callable[[T, V], bool] | None = None
     terminal_status: Callable[[V], tuple[bool, bool, str | None]] | None = None
 
-    def run(self, *producer_args, **producer_kwargs) -> LoopResult[T, V]:
-        """Execute the loop."""
+    def run(
+        self,
+        *producer_args,
+        initial_artifact: T | None = None,
+        initial_feedback: str | None = None,
+        **producer_kwargs,
+    ) -> LoopResult[T, V]:
+        """Execute the loop, optionally beginning with a review or a revision."""
         start_time = time.time()
         current_cycle = 0
         last_artifact: T | None = None
         last_verdict: V | None = None
-        feedback: str | None = None
+        feedback = initial_feedback
 
         while current_cycle < self.max_cycles:
             current_cycle += 1
             if self.on_cycle_start:
                 self.on_cycle_start(current_cycle)
 
-            progress(f"[{self.name}] Cycle {current_cycle}/{self.max_cycles}: Running producer...")
-
             # Step 1: Produce/Fix
-            try:
-                if current_cycle == 1:
-                    last_artifact = self.producer(*producer_args, **producer_kwargs)
-                else:
-                    last_artifact = self.producer(
-                        *producer_args,
-                        feedback=feedback,
-                        **producer_kwargs,
+            if current_cycle == 1 and initial_artifact is not None:
+                last_artifact = initial_artifact
+            else:
+                progress(
+                    f"[{self.name}] Cycle {current_cycle}/{self.max_cycles}: Running producer..."
+                )
+                try:
+                    if feedback is None:
+                        last_artifact = self.producer(*producer_args, **producer_kwargs)
+                    else:
+                        last_artifact = self.producer(
+                            *producer_args, feedback=feedback, **producer_kwargs
+                        )
+                except Exception as e:
+                    return LoopResult(
+                        False, error=f"Producer failed: {str(e)}", cycles=current_cycle
                     )
-            except Exception as e:
-                return LoopResult(False, error=f"Producer failed: {str(e)}", cycles=current_cycle)
 
             # Step 2: Validate (Mechanical/Sanity)
             if self.validator:
@@ -165,4 +176,5 @@ class ArtifactReviewLoop(Generic[T, V]):
             cycles=current_cycle,
             duration_ms=duration,
             error=f"Maximum cycles ({self.max_cycles}) reached without approval",
+            feedback=feedback,
         )
