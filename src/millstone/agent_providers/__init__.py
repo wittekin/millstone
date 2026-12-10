@@ -1,7 +1,7 @@
 """Agent provider interfaces and implementations."""
 
 from millstone.agent_providers.antigravity import AntigravityProvider
-from millstone.agent_providers.base import CLIProvider, CLIResult
+from millstone.agent_providers.base import AgentExecutionError, CLIProvider, CLIResult
 from millstone.agent_providers.implementations import (
     ClaudeProvider,
     CodexProvider,
@@ -11,6 +11,7 @@ from millstone.agent_providers.implementations import (
 from millstone.agent_providers.registry import PROVIDERS, get_provider, list_providers
 
 __all__ = [
+    "AgentExecutionError",
     "AntigravityProvider",
     "CLIProvider",
     "CLIResult",

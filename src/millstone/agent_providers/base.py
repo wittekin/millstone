@@ -15,6 +15,11 @@ class CLIResult:
     stdout: str
     stderr: str
     session_id: str | None = None
+    error_message: str | None = None
+
+
+class AgentExecutionError(RuntimeError):
+    """An agent provider explicitly reported an execution failure."""
 
 
 class CLIProvider(ABC):

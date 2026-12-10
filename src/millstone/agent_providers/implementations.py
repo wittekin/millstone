@@ -80,12 +80,26 @@ class ClaudeProvider(CLIProvider):
 
         envelope = parse_json_object(result.stdout)
         session_id = envelope.get("session_id")
+        error_message = None
+        if envelope.get("type") == "result" and envelope.get("is_error") is True:
+            message = envelope.get("result")
+            error_message = message.strip() if isinstance(message, str) else ""
+            errors = envelope.get("errors")
+            if not error_message and isinstance(errors, list):
+                error_message = "\n".join(
+                    error.strip() for error in errors if isinstance(error, str) and error.strip()
+                )
+            if not error_message:
+                error_message = result.stderr.strip() or "Claude Code reported an error."
+            session_id = None
+
         return CLIResult(
             output=output,
             returncode=result.returncode,
             stdout=result.stdout,
             stderr=result.stderr,
             session_id=session_id if isinstance(session_id, str) else None,
+            error_message=error_message,
         )
 
     def build_command(
