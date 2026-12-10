@@ -4410,11 +4410,24 @@ class Orchestrator:
                 self._task_review_cycles += 1
                 self._task_previous_diff = artifact.git_diff
 
-            feedback_text = review_output[:4000]
+            feedback_text = ""
             if decision is not None:
-                feedback_text = decision.review or decision.summary or feedback_text
+                feedback_text = decision.review or decision.summary or ""
                 if decision.status == ReviewStatus.TASK_IMPOSSIBLE:
                     feedback_text = self._task_impossible_feedback(decision)
+                if not approved:
+                    findings = list(decision.findings or [])
+                    for group in (decision.findings_by_severity or {}).values():
+                        findings.extend(group)
+                    unique_findings = dict.fromkeys(
+                        finding.strip() for finding in findings if finding.strip()
+                    )
+                    if unique_findings:
+                        details = "\n".join(f"- {finding}" for finding in unique_findings)
+                        if feedback_text:
+                            feedback_text += "\n\n"
+                        feedback_text += f"Review findings:\n{details}"
+            feedback_text = feedback_text or review_output[:4000]
             if review_sanity_flag:
                 feedback_text = (
                     f"[Review sanity check flagged: {review_sanity_flag}]\n\n" + feedback_text
