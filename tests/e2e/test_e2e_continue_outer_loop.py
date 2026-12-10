@@ -133,7 +133,7 @@ def test_continue_rejected_design_from_checkpoint(temp_repo, stub_cli, manually_
         stub_cli.add(role="author", output="Draft revised.", side_effect=revise)
     stub_cli.add(role="reviewer", output=_DESIGN_REVIEW_APPROVED)
     stub_cli.add(role="author", output="Tasks added.", side_effect=_write_task)
-    stub_cli.add(role="author", output=_PLAN_REVIEW_APPROVED)
+    stub_cli.add(role="reviewer", output=_PLAN_REVIEW_APPROVED)
     stub_cli.add(role="author", output="Implemented.", side_effect=_make_code_change)
     stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
     stub_cli.add(role="reviewer", output=_APPROVED_JSON)
@@ -681,7 +681,7 @@ class TestContinueAfterCompleteGate:
         orch_for_checkpoint.cleanup()
 
         stub_cli.add(role="author", output="Tasks added.", side_effect=_write_task)
-        stub_cli.add(role="author", output=_PLAN_REVIEW_APPROVED)
+        stub_cli.add(role="reviewer", output=_PLAN_REVIEW_APPROVED)
 
         stub_cli.add(role="author", output="Implemented.", side_effect=_make_code_change)
         stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
@@ -739,7 +739,7 @@ class TestContinueAfterCompleteGate:
         stub_cli.add(role="reviewer", output=_DESIGN_REVIEW_APPROVED)
 
         stub_cli.add(role="author", output="Tasks added.", side_effect=_write_task)
-        stub_cli.add(role="author", output=_PLAN_REVIEW_APPROVED)
+        stub_cli.add(role="reviewer", output=_PLAN_REVIEW_APPROVED)
 
         stub_cli.add(role="author", output="Implemented.", side_effect=_make_code_change)
         stub_cli.add(role="sanity", output=_SANITY_OK_JSON)

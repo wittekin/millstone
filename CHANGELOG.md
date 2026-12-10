@@ -6,6 +6,11 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+## [0.6.19] - 2026-12-10
+
+### Fixed
+- Use the configured reviewer CLI and model to review proposed plans.
+
 ## [0.6.18] - 2026-12-10
 
 ### Fixed

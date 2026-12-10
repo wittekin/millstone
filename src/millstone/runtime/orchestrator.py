@@ -3221,6 +3221,9 @@ class Orchestrator:
             run_agent_callback=lambda p, schema_work_dir=None, **k: self.run_agent(
                 p, role="author", **k
             ),
+            reviewer_callback=lambda p, schema_work_dir=None, **k: self.run_agent(
+                p, role="reviewer", **k
+            ),
             log_callback=self.log,
             task_constraints=self.task_constraints,
         )

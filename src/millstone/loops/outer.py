@@ -2110,6 +2110,8 @@ When addressing similar areas, try a different approach than what caused the reg
         run_agent_callback: Callable[..., str] | None = None,
         log_callback: Callable[..., None] | None = None,
         task_constraints: dict | None = None,
+        *,
+        reviewer_callback: Callable[..., str] | None = None,
     ) -> dict:
         """Break a design document into executable tasks for the tasklist.
 
@@ -2170,6 +2172,7 @@ When addressing similar areas, try a different approach than what caused the reg
                 load_prompt_callback=load_prompt_callback,
                 run_agent_callback=run_agent_callback,
                 log_callback=log_callback,
+                reviewer_callback=reviewer_callback,
             )
             if staging_active and result.get("success"):
                 result["staged"] = True
@@ -2186,6 +2189,7 @@ When addressing similar areas, try a different approach than what caused the reg
         load_prompt_callback: Callable[[str], str] | None = None,
         run_agent_callback: Callable[..., str] | None = None,
         log_callback: Callable[..., None] | None = None,
+        reviewer_callback: Callable[..., str] | None = None,
     ) -> dict:
         """Internal implementation of run_plan."""
         progress(f"Running planning agent for: {design_path}")
@@ -2332,15 +2336,18 @@ When addressing similar areas, try a different approach than what caused the reg
 
         def review_tasks(tasks: list[str]) -> dict:
             added_content = "\n".join(f"- [ ] {t}" for t in tasks)
-            return self.review_plan(
-                design_path=design_path,
-                plan_content=added_content,
-                proposed_task_ids=sorted(planner_task_ids),
-                tasklist_placeholders=tasklist_placeholders,
-                load_prompt_callback=load_prompt_callback,
-                run_agent_callback=run_agent_callback,
-                log_callback=log_callback,
-            )
+            try:
+                return self.review_plan(
+                    design_path=design_path,
+                    plan_content=added_content,
+                    proposed_task_ids=sorted(planner_task_ids),
+                    tasklist_placeholders=tasklist_placeholders,
+                    load_prompt_callback=load_prompt_callback,
+                    run_agent_callback=reviewer_callback or run_agent_callback,
+                    log_callback=log_callback,
+                )
+            finally:
+                self._inject_agent_callbacks(run_agent_callback)
 
         # Run the generic loop
         loop = ArtifactReviewLoop(
