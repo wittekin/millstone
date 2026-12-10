@@ -6,6 +6,11 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+## [0.6.21] - 2026-12-10
+
+### Fixed
+- Include structured reviewer findings in revision prompts, preserving exact defects and reproduction steps when they are absent from the review prose.
+
 ## [0.6.20] - 2026-12-10
 
 ### Fixed

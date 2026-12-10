@@ -113,10 +113,11 @@ class TestWorkingDirectorySubstitution:
 
 
 _REQUEST_CHANGES_JSON = (
-    '{"status": "REQUEST_CHANGES", "review": "Needs type annotations; missing type annotations",'
+    '{"status": "REQUEST_CHANGES", "review": "The implementation needs fixes.",'
     ' "summary": "Blocking issues",'
-    ' "findings": ["missing type annotations"], "findings_by_severity":'
-    ' {"critical": [], "high": ["missing type annotations"], "medium": [], "low": [], "nit": []},'
+    ' "findings": ["feature.py:1: missing type annotations"], "findings_by_severity":'
+    ' {"critical": [], "high": ["feature.py:1: missing type annotations"],'
+    ' "medium": ["Add a regression test for the failing input."], "low": [], "nit": []},'
     ' "impossible_condition": null, "tasklist_fix_recommendation": null}'
 )
 
@@ -175,11 +176,12 @@ class TestReviewerFeedbackForwarding:
         )
 
         second_author_prompt = author_calls[1].prompt
-        assert "missing type annotations" in second_author_prompt, (
-            "Expected reviewer finding 'missing type annotations' to appear in the "
-            f"second builder prompt, but it was absent.\n"
+        assert "The implementation needs fixes." in second_author_prompt
+        assert second_author_prompt.count("feature.py:1: missing type annotations") == 1, (
+            "Expected the reviewer finding to appear exactly once in the second builder prompt.\n"
             f"Prompt snippet: {second_author_prompt[:500]!r}"
         )
+        assert "Add a regression test for the failing input." in second_author_prompt
 
 
 class TestPerRoleCliDispatch:
