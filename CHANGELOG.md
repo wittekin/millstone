@@ -6,6 +6,11 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+## [0.6.20] - 2026-12-10
+
+### Fixed
+- Reopen a Markdown task provisionally checked off by the builder if review or completion fails, preserving the working changes and other tasklist entries.
+
 ## [0.6.19] - 2026-12-10
 
 ### Fixed

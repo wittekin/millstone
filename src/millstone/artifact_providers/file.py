@@ -658,6 +658,10 @@ class FileTasklistProvider(TasklistProviderBase):
         if status == TaskStatus.done:
             self._mgr.mark_task_complete_by_id(task_id=task_id, taskmap={})
 
+    def reopen_task(self, task_id: str) -> bool:
+        """Return an unsuccessfully completed task to the pending checklist."""
+        return self._mgr.reopen_task_by_id(task_id)
+
     def get_snapshot(self) -> str:
         """Return full tasklist content for provider-agnostic rollback."""
         if not self.path.exists():

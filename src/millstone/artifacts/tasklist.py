@@ -831,6 +831,16 @@ class TasklistManager:
         Finds the task by explicit ID metadata or via taskmap lookup (index-based).
         Returns True if the task was marked complete, False if not found or already complete.
         """
+        completed = self._set_task_completion_by_id(task_id, taskmap, complete=True)
+        if completed and log_callback:
+            log_callback("task_marked_complete_by_id", tasklist=self.tasklist, task_id=task_id)
+        return completed
+
+    def reopen_task_by_id(self, task_id: str) -> bool:
+        """Clear a provisional completion mark without changing the task block."""
+        return self._set_task_completion_by_id(task_id, {}, complete=False)
+
+    def _set_task_completion_by_id(self, task_id: str, taskmap: dict, *, complete: bool) -> bool:
         tasklist_path = self._tasklist_path()
         if not tasklist_path.exists():
             return False
@@ -848,16 +858,13 @@ class TasklistManager:
             return False
 
         m = matches[target_index]
-        checked = m.group(1).lower() == "x"
-        if checked:
+        if (m.group(1).lower() == "x") == complete:
             return False
 
-        start = m.start()
-        # "- [ ]" / "- [x]" check char is at offset 3 from the start.
-        new_content = content[: start + 3] + "x" + content[start + 4 :]
+        start, end = m.span(1)
+        checkbox = "x" if complete else " "
+        new_content = content[:start] + checkbox + content[end:]
         tasklist_path.write_text(new_content, encoding="utf-8")
-        if log_callback:
-            log_callback("task_marked_complete_by_id", tasklist=self.tasklist, task_id=task_id)
         return True
 
     def task_completion_by_id(self, task_id: str, taskmap: dict) -> bool | None:

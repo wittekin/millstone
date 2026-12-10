@@ -17774,12 +17774,19 @@ class TestPrintFailureSummary:
         """Reviewer-confirmed impossible tasks exit early by default."""
         orch = Orchestrator(tasklist=".millstone/tasklist.md", allow_tasklist_fix=False, quiet=True)
         readme = temp_repo / "README.md"
+        tasklist = temp_repo / ".millstone" / "tasklist.md"
+        original_tasklist = tasklist.read_text(encoding="utf-8")
+        operator_note = "\n<!-- Keep unrelated tasklist edits -->\n"
         call_state = {"author_calls": 0}
 
         def fake_run_agent(prompt, role="default", **kwargs):
             if role == "author":
                 call_state["author_calls"] += 1
                 readme.write_text("# Test Repo\n\nBuilder attempted the task.\n")
+                tasklist.write_text(
+                    original_tasklist.replace("- [ ]", "- [x]", 1) + operator_note,
+                    encoding="utf-8",
+                )
                 return (
                     "<analysis>\n"
                     "- Risks/Blockers: impossible requirement\n"
@@ -17811,6 +17818,8 @@ class TestPrintFailureSummary:
                 result = orch.run_single_task()
 
             assert result is False
+            assert tasklist.read_text(encoding="utf-8") == original_tasklist + operator_note
+            assert "Builder attempted the task." in readme.read_text(encoding="utf-8")
             delegate_commit.assert_not_called()
             assert save_metrics.call_args.args[1] == "task_impossible"
             assert orch._task_impossible_decision is not None
