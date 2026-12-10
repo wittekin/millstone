@@ -113,7 +113,6 @@ class TestClaudeProvider:
         assert cmd == [
             "claude",
             "-p",
-            "fix the bug",
             "--dangerously-skip-permissions",
             "--output-format",
             "json",
@@ -133,18 +132,42 @@ class TestClaudeProvider:
         assert "--model" in cmd
         assert "sonnet" in cmd
 
-    def test_build_command_with_all_options(self):
-        """Command with all options includes everything."""
+    def test_resume_pipes_long_prompt_to_claude(self, monkeypatch, tmp_path):
+        """A resumed Claude turn can exceed the Windows command-line limit."""
         provider = ClaudeProvider()
-        cmd = provider.build_command("do something", resume="sess-456", model="opus")
-        assert cmd[0] == "claude"
-        assert "-p" in cmd
-        assert "do something" in cmd
-        assert "--dangerously-skip-permissions" in cmd
-        assert "--resume" in cmd
-        assert "sess-456" in cmd
-        assert "--model" in cmd
-        assert "opus" in cmd
+        prompt = "Revise the design.\n" + "révision " * 5000
+        monkeypatch.setenv("CLAUDE_CODE_SSE_PORT", "12345")
+        monkeypatch.setenv("CLAUDE_CODE_EFFORT_LEVEL", "medium")
+        with patch("subprocess.run") as run:
+            run.return_value.stdout = '{"session_id": "sess-456", "result": "Revised"}'
+            run.return_value.stderr = ""
+            run.return_value.returncode = 0
+            result = provider.run(
+                prompt,
+                resume="sess-456",
+                model="opus",
+                cwd=str(tmp_path),
+            )
+
+        run.assert_called_once()
+        command = run.call_args.args[0]
+        assert command[1:] == [
+            "-p",
+            "--dangerously-skip-permissions",
+            "--output-format",
+            "json",
+            "--resume",
+            "sess-456",
+            "--model",
+            "opus",
+        ]
+        assert run.call_args.kwargs["input"] == prompt
+        assert run.call_args.kwargs["encoding"] == "utf-8"
+        assert run.call_args.kwargs["cwd"] == str(tmp_path)
+        assert "CLAUDE_CODE_SSE_PORT" not in run.call_args.kwargs["env"]
+        assert run.call_args.kwargs["env"]["CLAUDE_CODE_EFFORT_LEVEL"] == "medium"
+        assert result.returncode == 0
+        assert result.session_id == "sess-456"
 
 
 class TestCodexProvider:

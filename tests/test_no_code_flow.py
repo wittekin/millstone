@@ -15,8 +15,10 @@ def make_mock_runner(temp_repo, claude_responses):
 
     def mock_run(cmd, **kwargs):
         if cmd[0] == "claude":
+            if cmd[1:] == ["--version"]:
+                return MagicMock(stdout="Claude test fixture", stderr="", returncode=0)
             call_count["claude"] += 1
-            prompt = cmd[2] if len(cmd) > 2 else ""
+            prompt = kwargs["input"]
 
             stdout, side_effect = claude_responses(prompt, call_count)
             if side_effect:

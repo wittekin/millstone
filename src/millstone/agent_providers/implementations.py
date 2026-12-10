@@ -50,13 +50,10 @@ class ClaudeProvider(CLIProvider):
         output_schema: str | None = None,
         schema_work_dir: str | None = None,
     ) -> "CLIResult":
-        """Run claude with parent-session env vars stripped and stdin closed.
+        """Run standalone Claude Code with the prompt piped through stdin.
 
-        Claude Code ≥2.1.50 uses CLAUDE_CODE_SSE_PORT to register spawned
-        subprocesses back into the parent session.  When invoked from inside an
-        existing Claude Code session (e.g. via the Bash tool), inheriting those
-        vars causes `claude -p` to hang waiting for the parent to orchestrate it.
-        Stripping them and closing stdin forces fully standalone execution.
+        Sending the prompt over stdin keeps long design and review turns below
+        the OS command-line length limit.
         """
         cmd = self.build_command(
             prompt,
@@ -68,12 +65,12 @@ class ClaudeProvider(CLIProvider):
         clean_env = {k: v for k, v in os.environ.items() if k not in self._PARENT_SESSION_VARS}
         result = subprocess.run(
             self._launch_command(cmd),
+            input=prompt,
             capture_output=True,
             encoding="utf-8",
             errors="replace",
             cwd=cwd,
             env=clean_env,
-            stdin=subprocess.DEVNULL,
         )
 
         output = result.stdout
@@ -100,15 +97,8 @@ class ClaudeProvider(CLIProvider):
         output_schema: str | None = None,
         schema_work_dir: str | None = None,
     ) -> list[str]:
-        """Build Claude Code CLI command.
-
-        Claude Code uses:
-            claude -p <prompt> --dangerously-skip-permissions --output-format json
-            [--resume <id>] [--model <model>] [--json-schema <schema>]
-
-        For structured output, uses --json-schema with inline JSON schema.
-        """
-        cmd = ["claude", "-p", prompt, "--dangerously-skip-permissions", "--output-format", "json"]
+        """Build the Claude Code CLI command for a prompt delivered on stdin."""
+        cmd = ["claude", "-p", "--dangerously-skip-permissions", "--output-format", "json"]
         if resume:
             cmd.extend(["--resume", resume])
         if model:

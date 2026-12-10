@@ -6,6 +6,11 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+## [0.6.16] - 2026-12-09
+
+### Fixed
+- Send Claude Code prompts over stdin so long design revisions and reviews work on Windows.
+
 ## [0.6.15] - 2026-12-09
 
 ### Added

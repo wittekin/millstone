@@ -1872,13 +1872,9 @@ All done."""
 
         prompts_received = []
 
-        def capture_prompt(*args, **kwargs):
-            if args[0][0] == "claude":
-                # Extract prompt from -p argument
-                cmd_list = args[0]
-                for i, arg in enumerate(cmd_list):
-                    if arg == "-p" and i + 1 < len(cmd_list):
-                        prompts_received.append(cmd_list[i + 1])
+        def capture_prompt(cmd, **kwargs):
+            if cmd[0] == "claude" and "-p" in cmd:
+                prompts_received.append(kwargs["input"])
             return MagicMock(returncode=0, stdout="Research output here", stderr="")
 
         with patch("subprocess.run", side_effect=capture_prompt):
