@@ -1182,7 +1182,7 @@ class TestOutputSummarizationInLog:
             diff = "diff --git a/note.md b/note.md\n@@ -1 +1 @@\n-draft\n+Score ≥ 1\n"
             with monkeypatch.context() as legacy_locale:
                 legacy_locale.setattr(
-                    io, "text_encoding", lambda encoding, stacklevel=2: encoding or "cp1252"
+                    io, "text_encoding", lambda encoding, *_: encoding or "cp1252"
                 )
                 orch.log("response_received", output=output, diff=diff)
 

@@ -810,9 +810,7 @@ class TestFileDesignProviderCanonicalFormat:
             legacy_locale.setattr(
                 io,
                 "text_encoding",
-                lambda encoding, stacklevel=2: (
-                    "cp1252" if encoding in (None, "locale") else encoding
-                ),
+                lambda encoding, *_: "cp1252" if encoding in (None, "locale") else encoding,
             )
             provider = FileDesignProvider(tmp_path)
             provider.update_design_status("resume", DesignStatus.approved)
