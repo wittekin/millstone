@@ -119,7 +119,12 @@ class PipelineExecutor:
                 )
 
             is_partial = resume_from.completed_stage.endswith("_partial")
-            start_index = resume_from.stage_index if is_partial else resume_from.stage_index + 1
+            completed = resume_from.completed_stage.removesuffix("_partial")
+            # Rebuilt pipelines contain only the remaining stages. A position from
+            # the original pipeline no longer identifies a stage in that list.
+            start_index = 0
+            if completed in self._stage_names:
+                start_index = self._stage_names.index(completed) + (0 if is_partial else 1)
 
             current_items = self._deserialize_items(resume_from.items)
 

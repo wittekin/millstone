@@ -43,13 +43,15 @@ class ReferenceIntegrityChecker:
         self._opportunity_provider = opportunity_provider
         self._design_provider = design_provider
 
-    def check_design(self, design: Design) -> None:
-        """Validate that design.opportunity_ref is present and resolves."""
+    def check_design(self, design: Design, *, require_opportunity: bool = True) -> None:
+        """Validate an opportunity reference, which raw objectives may omit."""
+        opportunity_ref = (design.opportunity_ref or "").strip()
+        if not opportunity_ref and not require_opportunity:
+            return
         if self._opportunity_provider is None:
             raise ValueError("opportunity_provider required to check design.opportunity_ref")
 
         violations: list[str] = []
-        opportunity_ref = (design.opportunity_ref or "").strip()
         if not opportunity_ref:
             violations.append("design.opportunity_ref is required but absent or empty")
         elif self._opportunity_provider.get_opportunity(opportunity_ref) is None:

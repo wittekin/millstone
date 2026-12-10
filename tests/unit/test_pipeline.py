@@ -464,6 +464,20 @@ class TestPipelineExecutor:
         call_kwargs = orch.save_outer_loop_checkpoint.call_args
         assert "mock_transform_partial" in str(call_kwargs)
 
+    def test_resume_rebuilt_pipeline_after_gate_starts_at_its_first_stage(self):
+        transform = MockTransformStage()
+        executor = PipelineExecutor(
+            PipelineDefinition(stages=[transform]), self._mock_orchestrator()
+        )
+        checkpoint = PipelineCheckpoint(
+            completed_stage="mock_entry",
+            stage_index=0,
+            items=executor._serialize_items(_make_opp_items(1)),
+            pipeline_stages=["mock_entry", "mock_transform"],
+        )
+        assert executor.run(resume_from=checkpoint) == 0
+        assert [item.artifact_id for item in transform.received_inputs] == ["opp-0"]
+
     def test_partial_batch_saves_input_ids_not_output_ids(self):
         """Checkpoint must track consumed input IDs, not produced output IDs."""
         items = _make_opp_items(3)

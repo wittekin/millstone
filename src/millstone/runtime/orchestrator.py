@@ -3061,12 +3061,19 @@ class Orchestrator:
             log_callback=self.log,
         )
 
-    def run_design(self, opportunity: str, opportunity_id: str | None = None) -> dict:
+    def run_design(
+        self,
+        opportunity: str,
+        opportunity_id: str | None = None,
+        *,
+        revision: dict[str, str] | None = None,
+    ) -> dict:
         # Delegates to OuterLoopManager
         self._capability_gate.assert_permitted(CapabilityTier.C1_LOCAL_WRITE)
         return self._outer_loop_manager.run_design(
             opportunity=opportunity,
             opportunity_id=opportunity_id,
+            revision=revision,
             load_prompt_callback=self.load_prompt,
             run_agent_callback=lambda p, schema_work_dir=None, **k: self.run_agent(
                 p, role="author", **k
@@ -3469,7 +3476,17 @@ class Orchestrator:
             }
             pipeline = build_resume_pipeline(checkpoint, self, resume_config)
             executor = PipelineExecutor(pipeline, self, enforce_gates=enforce_gates)
-            return executor.run(resume_from=checkpoint)
+            # The execute stage re-enters run(). This invocation has already
+            # loaded the pipeline checkpoint, so the inner loop must not replay it.
+            was_continuing = self.continue_run
+            self.continue_run = False
+            try:
+                result = executor.run(resume_from=checkpoint)
+            finally:
+                self.continue_run = was_continuing
+            if result == 0 and not enforce_gates:
+                self.clear_state()
+            return result
 
         # Legacy stage-based resume path
         if stage == "analyze_complete":

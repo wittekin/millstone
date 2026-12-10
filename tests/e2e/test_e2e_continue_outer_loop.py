@@ -17,8 +17,13 @@ import json
 import subprocess
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+from millstone.loops.pipeline.cli import build_pipeline_from_args
+from millstone.loops.pipeline.executor import PipelineExecutor
 from millstone.runtime.orchestrator import Orchestrator
 from tests.e2e.conftest import StubCli
 
@@ -83,6 +88,73 @@ def _mock_opportunity(title: str = "Add caching", opp_id: str = "add-caching") -
     opp.roi_score = 8.0
     opp.requires_design = True
     return opp
+
+
+@pytest.mark.parametrize("manually_edited", [False, True])
+def test_continue_rejected_design_from_checkpoint(temp_repo, stub_cli, manually_edited):
+    feedback = "Define failure ordering."
+    work_dir = temp_repo / ".millstone"
+    (work_dir / "tasklist.md").write_text("# Tasklist\n", encoding="utf-8")
+    stub_cli.add(role="author", output="Draft written.", side_effect=_write_design_file)
+    stub_cli.add(
+        role="reviewer",
+        output=json.dumps(
+            {"verdict": "NEEDS_REVISION", "strengths": [], "issues": [feedback], "questions": []}
+        ),
+    )
+    first = _make_orchestrator(temp_repo, max_cycles=1)
+    try:
+        pipeline, items = build_pipeline_from_args(
+            SimpleNamespace(design="Add caching", through="execute"),
+            {"review_designs": False},
+            first,
+        )
+        with stub_cli.patch(first):
+            assert PipelineExecutor(pipeline, first).run(initial_items=items) == 1
+    finally:
+        first.cleanup()
+
+    state = json.loads((work_dir / "state.json").read_text(encoding="utf-8"))
+    checkpoint = state["outer_loop"]["pipeline_checkpoint"]
+    assert checkpoint["completed_stage"] == "design_partial"
+    revision = checkpoint["items"][0]["metadata"]["design_revision"]
+    assert revision["design_id"] == "test-design"
+    assert revision["feedback"] == f"Issue: {feedback}"
+
+    design_file = work_dir / "designs" / "test-design.md"
+
+    def revise(_repo):
+        draft = design_file.read_text(encoding="utf-8")
+        design_file.write_text(draft + "\nFailures resolve before arrivals.\n", encoding="utf-8")
+
+    if manually_edited:
+        revise(temp_repo)
+    else:
+        stub_cli.add(role="author", output="Draft revised.", side_effect=revise)
+    stub_cli.add(role="reviewer", output=_DESIGN_REVIEW_APPROVED)
+    stub_cli.add(role="author", output="Tasks added.", side_effect=_write_task)
+    stub_cli.add(role="author", output=_PLAN_REVIEW_APPROVED)
+    stub_cli.add(role="author", output="Implemented.", side_effect=_make_code_change)
+    stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
+    stub_cli.add(role="reviewer", output=_APPROVED_JSON)
+    stub_cli.add(role="builder", output="Committed.", side_effect=_commit_with_tick)
+    resumed = _make_orchestrator(temp_repo, continue_run=True, max_cycles=1)
+    try:
+        with stub_cli.patch(resumed):
+            assert resumed.run() == 0
+    finally:
+        resumed.cleanup()
+
+    first_resumed_call = stub_cli.calls[2]
+    if manually_edited:
+        assert first_resumed_call.role == "reviewer"
+        assert "Failures resolve before arrivals." in first_resumed_call.prompt
+    else:
+        assert first_resumed_call.role == "author"
+        assert str(design_file) in first_resumed_call.prompt
+        assert feedback in first_resumed_call.prompt
+    assert "- [x] Stub task from plan" in (work_dir / "tasklist.md").read_text(encoding="utf-8")
+    assert not (work_dir / "state.json").exists()
 
 
 # ---------------------------------------------------------------------------

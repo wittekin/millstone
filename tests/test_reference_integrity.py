@@ -260,7 +260,10 @@ class TestOuterLoopReferenceIntegrity:
         assert "{{OPPORTUNITY}}" not in captured_prompt[0]
         assert "{{OPPORTUNITY_ID}}" not in captured_prompt[0]
 
-    def test_run_design_fails_when_new_design_missing_opportunity_ref(self, temp_repo):
+    @pytest.mark.parametrize("opportunity_id", [None, "test-opportunity"])
+    def test_run_design_requires_reference_only_for_tracked_opportunity(
+        self, temp_repo, opportunity_id
+    ):
         manager = _make_outer_manager(temp_repo)
         designs_dir = temp_repo / ".millstone" / "designs"
         designs_dir.mkdir(exist_ok=True)
@@ -289,12 +292,13 @@ class TestOuterLoopReferenceIntegrity:
 
         result = manager.run_design(
             opportunity="Test opportunity",
+            opportunity_id=opportunity_id,
             load_prompt_callback=load_prompt,
             run_agent_callback=run_agent,
         )
 
-        assert result["success"] is False
-        assert "integrity_error" in result
+        assert result["success"] is (opportunity_id is None)
+        assert ("integrity_error" in result) is (opportunity_id is not None)
 
     def test_run_design_fails_when_new_design_ref_is_unresolvable(self, temp_repo):
         manager = _make_outer_manager(temp_repo)

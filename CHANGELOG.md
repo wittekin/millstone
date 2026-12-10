@@ -6,6 +6,13 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+## [0.6.18] - 2026-12-10
+
+### Fixed
+- Preserve a rejected design and its reviewer feedback across `--continue`. Re-review a draft that changed after the saved feedback.
+- Resume the next pipeline stage after a checkpoint and enter task execution without replaying the outer checkpoint.
+- Allow a design from a raw objective to omit an opportunity reference while validating any reference it supplies.
+
 ## [0.6.17] - 2026-12-09
 
 ### Fixed

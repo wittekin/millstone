@@ -3,6 +3,8 @@ Revise this design in place.
 Opportunity:
 {{OPPORTUNITY}}
 
+Design reference: {{DESIGN_REF}}
+
 Current design:
 {{DESIGN_CONTENT}}
 
