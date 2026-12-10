@@ -4088,6 +4088,16 @@ class Orchestrator:
         if self._selected_task_item is None:
             self._selected_task_item = self._build_current_task_item()
 
+        tasklist_provider = self._outer_loop_manager.tasklist_provider
+        pending_file_task = None
+        if (
+            not self.task
+            and isinstance(tasklist_provider, FileTasklistProvider)
+            and self._selected_task_item is not None
+            and self._selected_task_item.status == TaskStatus.todo
+        ):
+            pending_file_task = (tasklist_provider, self._selected_task_item.task_id)
+
         # Worker mode: when --shared-state-dir is set, emit result.json + heartbeats
         # for the worktree control plane to consume.
         worker_task_id: str | None = None
@@ -4570,41 +4580,55 @@ class Orchestrator:
             condition = decision.impossible_condition or "Selected task is impossible as written"
             return True, False, f"Task impossible: {condition}"
 
-        for approval_round in range(1, self.required_approvals + 1):
-            is_final_round = approval_round == self.required_approvals
+        approved_and_committed = False
+        try:
+            for approval_round in range(1, self.required_approvals + 1):
+                is_final_round = approval_round == self.required_approvals
 
-            if approval_round > 1:
-                # Fresh reviewer for each additional approval round
-                self.reviewer_session_id = None
-                progress(
-                    f"{self._task_prefix()} Approval {approval_round}/{self.required_approvals}: "
-                    "starting additional review..."
+                if approval_round > 1:
+                    # Fresh reviewer for each additional approval round
+                    self.reviewer_session_id = None
+                    progress(
+                        f"{self._task_prefix()} Approval {approval_round}/{self.required_approvals}: "
+                        "starting additional review..."
+                    )
+
+                loop = ArtifactReviewLoop(
+                    name="Builder",
+                    producer=builder_producer,
+                    validator=builder_validator,
+                    reviewer=builder_reviewer,
+                    is_approved=lambda v: v.approved,
+                    max_cycles=self.max_cycles,
+                    on_cycle_start=lambda c: setattr(
+                        self, "cycle", c - 1
+                    ),  # Keep self.cycle aligned with cycle body
+                    on_success=builder_on_success if is_final_round else None,
+                    terminal_status=builder_terminal_status,
                 )
 
-            loop = ArtifactReviewLoop(
-                name="Builder",
-                producer=builder_producer,
-                validator=builder_validator,
-                reviewer=builder_reviewer,
-                is_approved=lambda v: v.approved,
-                max_cycles=self.max_cycles,
-                on_cycle_start=lambda c: setattr(
-                    self, "cycle", c - 1
-                ),  # Keep self.cycle aligned with cycle body
-                on_success=builder_on_success if is_final_round else None,
-                terminal_status=builder_terminal_status,
-            )
+                result = loop.run()
+                total_cycles += result.cycles
 
-            result = loop.run()
-            total_cycles += result.cycles
+                if not result.success:
+                    break
 
-            if not result.success:
-                break
-
-            if not is_final_round:
-                progress(
-                    f"{self._task_prefix()} Approval {approval_round}/{self.required_approvals} granted."
-                )
+                if is_final_round:
+                    approved_and_committed = True
+                else:
+                    progress(
+                        f"{self._task_prefix()} Approval {approval_round}/{self.required_approvals} granted."
+                    )
+        finally:
+            # The builder may mark a checklist task done before review. A failed
+            # review, interruption, or failed commit must leave the task pending.
+            if pending_file_task and not approved_and_committed:
+                provider, task_id = pending_file_task
+                try:
+                    if provider.reopen_task(task_id):
+                        self.log("task_reopened", task_id=task_id)
+                except OSError as exc:
+                    progress(f"{self._task_prefix()} Could not reopen task {task_id}: {exc}")
 
         self.cycle = total_cycles  # Final cycle count
 
