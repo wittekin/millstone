@@ -8,6 +8,8 @@ import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from millstone.runtime.orchestrator import Orchestrator
 from tests.e2e.conftest import StubCli
 
@@ -237,6 +239,84 @@ class TestReviewerFeedbackForwarding:
         assert not state_path.exists()
         assert (temp_repo / "feature.py").read_text(encoding="utf-8") == "def f() -> None: pass\n"
         assert not resumed.git("status", "--porcelain").strip()
+
+    @pytest.mark.parametrize("started_repair", [False, True])
+    def test_continue_task_repair(
+        self, stub_cli: StubCli, temp_repo: Path, started_repair: bool
+    ) -> None:
+        impossible = json.dumps(
+            {
+                "status": "TASK_IMPOSSIBLE",
+                "review": "The task requires incompatible changes.",
+                "summary": "Contradictory requirements",
+                "impossible_condition": "Legacy behavior must both remain and be removed.",
+                "tasklist_fix_recommendation": "Preserve legacy behavior pending a follow-up.",
+            }
+        )
+        proposal = json.dumps(
+            {
+                "title": "Preserve legacy behavior pending a follow-up.",
+                "acceptance_criteria": ["Legacy behavior remains available."],
+            }
+        )
+        stub_cli.add(role="author", side_effect=_make_file_change(), output="Attempted.")
+        stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
+        stub_cli.add(role="reviewer", output=impossible)
+        if started_repair:
+            stub_cli.add(role="author", output="Repaired scope.")
+            stub_cli.add(role="author", output=proposal)
+            stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
+            stub_cli.add(role="reviewer", output=_REQUEST_CHANGES_JSON)
+
+        first = Orchestrator(
+            max_tasks=1, max_cycles=2, allow_tasklist_fix=started_repair, quiet=True
+        )
+        with stub_cli.patch(first):
+            assert first.run() == 1
+
+        calls_before_resume = len(stub_cli.calls)
+        state_path = temp_repo / ".millstone" / "state.json"
+        checkpoint = state_path.read_bytes()
+        withhold = Orchestrator(max_tasks=1, continue_run=True, quiet=True)
+        with stub_cli.patch(withhold):
+            assert withhold.run() == 1
+        assert len(stub_cli.calls) == calls_before_resume
+        assert state_path.read_bytes() == checkpoint
+
+        tasklist = temp_repo / ".millstone" / "tasklist.md"
+
+        def complete_and_commit(repo: Path) -> None:
+            content = tasklist.read_text(encoding="utf-8")
+            tasklist.write_text(content.replace("- [ ]", "- [x]", 1), encoding="utf-8")
+            subprocess.run(["git", "add", "-u"], cwd=repo, capture_output=True, check=True)
+            _do_commit(repo)
+
+        stub_cli.add(
+            role="author",
+            output="Repaired scope and implementation.",
+            side_effect=_make_file_change(content="def f() -> None: pass\n"),
+        )
+        stub_cli.add(role="author", output=proposal)
+        stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
+        stub_cli.add(role="reviewer", output=_APPROVED_JSON)
+        stub_cli.add(role="builder", output="Committed.", side_effect=complete_and_commit)
+
+        resumed = Orchestrator(
+            max_tasks=1, max_cycles=1, continue_run=True, allow_tasklist_fix=True, quiet=True
+        )
+        with stub_cli.patch(resumed):
+            assert resumed.run() == 0
+
+        revision, repair, _, review, _ = stub_cli.calls[calls_before_resume:]
+        assert "## Tasklist Repair Mode" in revision.prompt
+        assert "Legacy behavior must both remain and be removed." in repair.prompt
+        assert "## Tasklist Repair Review" in review.prompt
+        if started_repair:
+            assert "feature.py:1: missing type annotations" in revision.prompt
+        assert "- [x] **Preserve legacy behavior pending a follow-up.**" in tasklist.read_text(
+            encoding="utf-8"
+        )
+        assert not state_path.exists()
 
 
 class TestPerRoleCliDispatch:

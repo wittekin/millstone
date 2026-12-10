@@ -922,7 +922,7 @@ wheels = [
 
 [[package]]
 name = "millstone"
-version = "0.6.23"
+version = "0.6.24"
 source = { editable = "." }
 dependencies = [
     { name = "tomli", marker = "python_full_version < '3.11'" },

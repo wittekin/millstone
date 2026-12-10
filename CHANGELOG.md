@@ -6,6 +6,11 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+## [0.6.24] - 2026-12-10
+
+### Fixed
+- Preserve reviewer-confirmed task repair across `--continue`, including the latest revision feedback. Repair still requires `--allow-tasklist-fix`.
+
 ## [0.6.23] - 2026-12-10
 
 ### Fixed
