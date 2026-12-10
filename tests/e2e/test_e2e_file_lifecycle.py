@@ -124,7 +124,7 @@ class TestFullFileProviderCycle:
           3. author    – writes design file (design ArtifactReviewLoop, produce pass)
           4. reviewer  – approves design (design ArtifactReviewLoop, review pass)
           5. author    – writes task to tasklist (plan ArtifactReviewLoop, produce pass)
-          6. author    – approves plan (plan ArtifactReviewLoop, review pass)
+          6. reviewer  – approves plan (plan ArtifactReviewLoop, review pass)
           7. author    – makes code change (inner-loop builder)
           8. sanity    – implementation sanity check passes
           9. reviewer  – inner-loop review approves
@@ -158,7 +158,7 @@ class TestFullFileProviderCycle:
             output="Tasks added.",
             side_effect=_write_task,
         )
-        stub_cli.add(role="author", output=_PLAN_REVIEW_APPROVED)
+        stub_cli.add(role="reviewer", output=_PLAN_REVIEW_APPROVED)
 
         def make_unicode_code_change(repo: Path) -> None:
             _make_code_change(repo)

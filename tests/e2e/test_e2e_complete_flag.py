@@ -153,7 +153,7 @@ class TestPlanCompleteHappyPath:
 
         # Plan phase: author writes task to tasklist
         stub_cli.add(role="author", output="Tasks added.", side_effect=_write_task)
-        stub_cli.add(role="author", output=_PLAN_REVIEW_APPROVED)
+        stub_cli.add(role="reviewer", output=_PLAN_REVIEW_APPROVED)
 
         # Inner-loop build/review
         stub_cli.add(role="author", output="Implemented.", side_effect=_make_code_change)
@@ -209,9 +209,9 @@ class TestDesignCompleteHappyPath:
         stub_cli.add(role="author", output="Design created.", side_effect=_write_design_stub)
         stub_cli.add(role="reviewer", output=_DESIGN_REVIEW_APPROVED)
 
-        # Plan phase: author writes task; author returns plan review JSON.
+        # Plan phase: author writes the task and the reviewer returns plan review JSON.
         stub_cli.add(role="author", output="Tasks added.", side_effect=_write_task)
-        stub_cli.add(role="author", output=_PLAN_REVIEW_APPROVED)
+        stub_cli.add(role="reviewer", output=_PLAN_REVIEW_APPROVED)
 
         # Inner-loop build/review.
         stub_cli.add(role="author", output="Implemented.", side_effect=_make_code_change)
