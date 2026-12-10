@@ -79,6 +79,7 @@ from millstone.utils import (
     is_empty_response,
     is_whitespace_or_comment_only_change,
     progress,
+    read_project_text,
     summarize_diff,
     summarize_output,
 )
@@ -166,7 +167,7 @@ def _ensure_tasklist_file(tasklist_path: Path) -> None:
     if tasklist_path.exists():
         return
     tasklist_path.parent.mkdir(parents=True, exist_ok=True)
-    tasklist_path.write_text("# Tasklist\n")
+    tasklist_path.write_text("# Tasklist\n", encoding="utf-8")
 
 
 def _extract_backlog_items(backlog_text: str) -> list[tuple[str, str]]:
@@ -239,7 +240,7 @@ def _migrate_local_backlog(source_path: Path, output_path: Path) -> dict[str, An
     if not source_path.exists():
         raise FileNotFoundError(f"Backlog file not found: {source_path}")
 
-    backlog_text = source_path.read_text()
+    backlog_text = read_project_text(source_path)
     items = _extract_backlog_items(backlog_text)
     if not items:
         raise ValueError(
@@ -252,7 +253,7 @@ def _migrate_local_backlog(source_path: Path, output_path: Path) -> dict[str, An
     output_lines.append("")
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text("\n".join(output_lines))
+    output_path.write_text("\n".join(output_lines), encoding="utf-8")
 
     completed_count = sum(1 for status, _ in items if status == "x")
     pending_count = len(items) - completed_count
@@ -942,7 +943,7 @@ class Orchestrator:
                 # Use timestamp and event to create unique filename
                 ts_short = datetime.now().strftime("%H%M%S_%f")
                 full_path = full_dir / f"{ts_short}_{event}.txt"
-                full_path.write_text(output)
+                full_path.write_text(output, encoding="utf-8")
 
                 # Summarize for main log
                 data = dict(data)  # Don't mutate original
@@ -962,7 +963,7 @@ class Orchestrator:
                     # Store full diff in separate file
                     diff_file = self.log_file.with_suffix(".patch")
                     # Append to patch file if it exists (multiple diffs in one run)
-                    with diff_file.open("a") as df:
+                    with diff_file.open("a", encoding="utf-8") as df:
                         df.write(f"# Diff from event: {event}\n")
                         df.write(f"# Time: {timestamp}\n\n")
                         df.write(diff_content)
@@ -973,7 +974,7 @@ class Orchestrator:
                     data["full_diff_path"] = str(diff_file)
 
         # File created on first write (append mode creates if not exists)
-        with self.log_file.open("a") as f:
+        with self.log_file.open("a", encoding="utf-8") as f:
             f.write(f"\n{'=' * 60}\n")
             f.write(f"[{timestamp}] {event}\n")
             f.write(f"{'=' * 60}\n")
@@ -1886,7 +1887,10 @@ class Orchestrator:
             and not self.task
         ):
             tasklist_path = self.repo_dir / self.tasklist
-            if tasklist_path.exists() and tasklist_path.read_text() != self._tasklist_baseline:
+            if (
+                tasklist_path.exists()
+                and read_project_text(tasklist_path) != self._tasklist_baseline
+            ):
                 should_retry = False
 
         if should_retry:
@@ -2022,7 +2026,8 @@ class Orchestrator:
         result = subprocess.run(
             ["git", *args],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             check=check,
             cwd=self.repo_dir,
         )
@@ -2155,10 +2160,10 @@ class Orchestrator:
     def load_prompt(self, name: str) -> str:
         """Load a prompt file from custom dir or package resources."""
         if self._custom_prompts_dir:
-            content = (self._custom_prompts_dir / name).read_text()
+            content = read_project_text(self._custom_prompts_dir / name)
         else:
             # Default: load from package resources (works with pip/pipx install)
-            content = files("millstone.prompts").joinpath(name).read_text()
+            content = files("millstone.prompts").joinpath(name).read_text(encoding="utf-8")
 
         # Append hidden tag for debugging and stable testing
         return f"{content}\n\n<!-- prompt_name: {name} -->"
@@ -3124,7 +3129,7 @@ class Orchestrator:
         # Build completed-tasks string from the actual tasklist or git log fallback.
         tasklist_path = self.repo_dir / self.tasklist
         if tasklist_path.exists():
-            content = tasklist_path.read_text()
+            content = read_project_text(tasklist_path)
             completed_lines = [
                 line for line in content.splitlines() if line.strip().startswith("- [x]")
             ]
@@ -4147,7 +4152,7 @@ class Orchestrator:
         if not self.task:
             tasklist_path = self.repo_dir / self.tasklist
             if tasklist_path.exists():
-                self._tasklist_baseline = tasklist_path.read_text()
+                self._tasklist_baseline = read_project_text(tasklist_path)
 
         # Progress info
         info_parts = []
@@ -4779,7 +4784,7 @@ class Orchestrator:
             else:
                 # Using package resources - check if loadable
                 try:
-                    files("millstone.prompts").joinpath(pf).read_text()
+                    files("millstone.prompts").joinpath(pf).read_text(encoding="utf-8")
                     print(f"  ✓ [package] millstone/prompts/{pf}")
                 except FileNotFoundError:
                     print(f"  ✗ [package] millstone/prompts/{pf}")
@@ -4825,7 +4830,7 @@ class Orchestrator:
                 print(f"  File: {tasklist_path}")
                 print(f"  Exists: {tasklist_path.exists()}")
                 if tasklist_path.exists():
-                    content = tasklist_path.read_text()
+                    content = read_project_text(tasklist_path)
                     unchecked = len(re.findall(r"^- \[ \]", content, re.MULTILINE))
                     self.completed_task_count = self.count_completed_tasks()
                     startup_worktree_dirty = bool(self._get_working_tree_status_lines())
@@ -6355,7 +6360,7 @@ Remote backlog scoping (Jira / Linear / GitHub):
             if not diff_path.exists():
                 print(f"Error: Diff file not found: {diff_path}", file=sys.stderr)
                 sys.exit(1)
-            diff_content = diff_path.read_text()
+            diff_content = read_project_text(diff_path)
             result = orchestrator.run_review_diff(diff_content)
             print(result["output"])
             sys.exit(0 if result["approved"] else 1)

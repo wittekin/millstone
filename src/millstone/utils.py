@@ -8,6 +8,15 @@ backward compatibility.
 
 import json
 import re
+from pathlib import Path
+
+
+def read_project_text(path: Path) -> str:
+    """Read UTF-8 project text, including files written in the system's legacy encoding."""
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        return path.read_text(encoding="locale")
 
 
 def format_elapsed(seconds: float) -> str:

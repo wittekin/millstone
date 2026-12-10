@@ -10,6 +10,8 @@ import hashlib
 import re
 from pathlib import Path
 
+from millstone.utils import read_project_text
+
 
 class TasklistManager:
     """Manages tasklist tasks: parsing, extraction, and mutation.
@@ -54,7 +56,7 @@ class TasklistManager:
         tasklist_path = self._tasklist_path()
         if not tasklist_path.exists():
             return False
-        content = tasklist_path.read_text()
+        content = read_project_text(tasklist_path)
         return bool(re.search(r"^- \[ \]", content, re.MULTILINE))
 
     def extract_current_task_title(self) -> str:
@@ -72,7 +74,7 @@ class TasklistManager:
         if not tasklist_path.exists():
             return ""
 
-        content = tasklist_path.read_text()
+        content = read_project_text(tasklist_path)
 
         # Find the first unchecked task line
         match = re.search(r"^- \[ \] (.+)$", content, re.MULTILINE)
@@ -104,7 +106,7 @@ class TasklistManager:
         if not tasklist_path.exists():
             return None
 
-        content = tasklist_path.read_text()
+        content = read_project_text(tasklist_path)
 
         # Find the first unchecked task block (task line plus indented metadata)
         match = re.search(r"^- \[ \] (.+(?:\n(?:  .+))*)", content, re.MULTILINE)
@@ -129,7 +131,7 @@ class TasklistManager:
         if not tasklist_path.exists():
             return {}
 
-        content = tasklist_path.read_text()
+        content = read_project_text(tasklist_path)
         match = re.search(r"^- \[ \] (.+(?:\n(?:  .+))*)", content, re.MULTILINE)
         if not match:
             return {}
@@ -142,7 +144,7 @@ class TasklistManager:
         if not tasklist_path.exists():
             return ""
 
-        content = tasklist_path.read_text()
+        content = read_project_text(tasklist_path)
         match = re.search(r"(^- \[ \] .+$)", content, re.MULTILINE)
         if not match:
             return ""
@@ -162,7 +164,7 @@ class TasklistManager:
         if not tasklist_path.exists():
             return []
 
-        content = tasklist_path.read_text()
+        content = read_project_text(tasklist_path)
         match = re.search(r"^- \[ \] (.+(?:\n(?:  .+))*)", content, re.MULTILINE)
         if not match:
             return []
@@ -224,7 +226,7 @@ class TasklistManager:
         if not tasklist_path.exists():
             return None
 
-        content = tasklist_path.read_text()
+        content = read_project_text(tasklist_path)
 
         # Find the first unchecked task block (task line plus indented metadata)
         match = re.search(r"^- \[ \] (.+(?:\n(?:  .+))*)", content, re.MULTILINE)
@@ -248,7 +250,7 @@ class TasklistManager:
         if not tasklist_path.exists():
             return None
 
-        content = tasklist_path.read_text()
+        content = read_project_text(tasklist_path)
 
         # Find the position of the first unchecked task
         task_match = re.search(r"^- \[ \]", content, re.MULTILINE)
@@ -308,7 +310,7 @@ class TasklistManager:
             return None
 
         try:
-            content = full_path.read_text()
+            content = read_project_text(full_path)
             if log_callback:
                 log_callback(
                     "context_file_loaded",
@@ -334,7 +336,7 @@ class TasklistManager:
         tasklist_path = self._tasklist_path()
         if not tasklist_path.exists():
             return 0
-        content = tasklist_path.read_text()
+        content = read_project_text(tasklist_path)
         return len(re.findall(r"^- \[x\]", content, re.MULTILINE | re.IGNORECASE))
 
     def mark_task_complete(self, log_callback=None) -> bool:
@@ -353,7 +355,7 @@ class TasklistManager:
         if not tasklist_path.exists():
             return False
 
-        content = tasklist_path.read_text()
+        content = read_project_text(tasklist_path)
 
         # Replace the first unchecked task with a checked one
         new_content, count = re.subn(
@@ -367,7 +369,7 @@ class TasklistManager:
         if count == 0:
             return False
 
-        tasklist_path.write_text(new_content)
+        tasklist_path.write_text(new_content, encoding="utf-8")
         if log_callback:
             log_callback(
                 "task_marked_complete",
@@ -567,7 +569,7 @@ class TasklistManager:
         print("Running compaction to reduce token usage...")
 
         tasklist_path = self._tasklist_path()
-        original_content = tasklist_path.read_text()
+        original_content = read_project_text(tasklist_path)
         original_unchecked = self._extract_unchecked_tasks(original_content)
 
         if log_callback:
@@ -582,7 +584,7 @@ class TasklistManager:
         output = run_agent_callback(compact_prompt)
 
         # Read the compacted file
-        new_content = tasklist_path.read_text()
+        new_content = read_project_text(tasklist_path)
 
         # Verify compaction sanity checks
         success, error_msg = self.verify_compaction(
@@ -594,7 +596,7 @@ class TasklistManager:
             print("Restoring original tasklist...")
 
             # Restore original
-            tasklist_path.write_text(original_content)
+            tasklist_path.write_text(original_content, encoding="utf-8")
 
             if log_callback:
                 log_callback(
@@ -787,7 +789,7 @@ class TasklistManager:
         if not tasklist_path.exists():
             return []
 
-        content = tasklist_path.read_text()
+        content = read_project_text(tasklist_path)
         tasks = self._extract_tasks(content)
 
         used: set[str] = set()
@@ -833,7 +835,7 @@ class TasklistManager:
         if not tasklist_path.exists():
             return False
 
-        content = tasklist_path.read_text()
+        content = read_project_text(tasklist_path)
         task_pattern = r"^- \[([ x])\] (.+(?:\n(?:  .+))*)"
         matches = list(re.finditer(task_pattern, content, re.MULTILINE | re.IGNORECASE))
         if not matches:
@@ -853,7 +855,7 @@ class TasklistManager:
         start = m.start()
         # "- [ ]" / "- [x]" check char is at offset 3 from the start.
         new_content = content[: start + 3] + "x" + content[start + 4 :]
-        tasklist_path.write_text(new_content)
+        tasklist_path.write_text(new_content, encoding="utf-8")
         if log_callback:
             log_callback("task_marked_complete_by_id", tasklist=self.tasklist, task_id=task_id)
         return True
@@ -870,7 +872,7 @@ class TasklistManager:
         if not tasklist_path.exists():
             return None
 
-        content = tasklist_path.read_text()
+        content = read_project_text(tasklist_path)
         task_pattern = r"^- \[([ x])\] (.+(?:\n(?:  .+))*)"
         matches = list(re.finditer(task_pattern, content, re.MULTILINE | re.IGNORECASE))
         if not matches:
@@ -913,7 +915,7 @@ class TasklistManager:
         if not tasklist_path.exists():
             return {}
 
-        content = tasklist_path.read_text()
+        content = read_project_text(tasklist_path)
         group_pattern = re.compile(r"^## Group:\s*(.+?)\s*$", re.MULTILINE)
         task_pattern = re.compile(r"^- \[[ x]\] ", re.IGNORECASE)
 
@@ -977,7 +979,7 @@ class TasklistManager:
                 "suggested_order": [],
             }
 
-        content = tasklist_path.read_text()
+        content = read_project_text(tasklist_path)
 
         # Extract all tasks (both checked and unchecked)
         # Pattern matches task line and any indented continuation lines
@@ -1467,7 +1469,7 @@ class TasklistManager:
             print(f"Error: Tasklist not found: {self.tasklist}")
             return {"success": False, "task": None, "output": "Tasklist not found"}
 
-        content = tasklist_path.read_text()
+        content = read_project_text(tasklist_path)
 
         # Extract all pending tasks
         task_pattern = r"^- \[ \] (.+(?:\n(?:  .+))*)"

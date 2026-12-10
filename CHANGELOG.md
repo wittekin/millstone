@@ -6,6 +6,12 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+## [0.6.17] - 2026-12-09
+
+### Fixed
+- Write run logs, full agent responses, and diff logs as UTF-8 on Windows.
+- Use UTF-8 for agent output, Git output used in reviews, and Markdown artifacts passed between design, planning, and implementation.
+
 ## [0.6.16] - 2026-12-09
 
 ### Fixed

@@ -22,7 +22,7 @@ from millstone.policy.schemas import (
     parse_review_decision,
     parse_sanity_result,
 )
-from millstone.utils import progress
+from millstone.utils import progress, read_project_text
 
 
 class InnerLoopManager:
@@ -72,7 +72,13 @@ class InnerLoopManager:
         """
         import subprocess
 
-        result = subprocess.run(["git", *args], capture_output=True, text=True, cwd=self.repo_dir)
+        result = subprocess.run(
+            ["git", *args],
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            cwd=self.repo_dir,
+        )
         if result.returncode != 0:
             raise subprocess.CalledProcessError(
                 result.returncode, result.args, result.stdout, result.stderr
@@ -94,7 +100,7 @@ class InnerLoopManager:
             print()
             print("=== STOPPED ===")
             print("Reason:")
-            print(stop_file.read_text())
+            print(read_project_text(stop_file))
             return True
         return False
 
@@ -211,7 +217,7 @@ class InnerLoopManager:
         """
         stop_file = self.work_dir / "STOP.md"
         if stop_file.exists():
-            reason = stop_file.read_text()
+            reason = read_project_text(stop_file)
             stop_file.unlink()
             print()
             print("=== SANITY FLAG (from STOP.md) ===")
@@ -423,7 +429,7 @@ class InnerLoopManager:
             if tasklist_file.exists():
                 from millstone.artifacts.tasklist import TasklistManager
 
-                new_content = tasklist_file.read_text()
+                new_content = read_project_text(tasklist_file)
                 manager = TasklistManager(self.repo_dir, tasklist=tasklist_path)
                 valid, reason = manager.validate_single_task_completion(
                     tasklist_baseline,
