@@ -20,7 +20,7 @@ Run this command. Verify the result. Review the remainder of the tasklist to ens
 
 ### Decision Framework
 - **Continue IF**: Exit 0, tests pass, changes align with task, diff matches scope.
-- **Stop/Escalate IF**: Loop detected, commits wrong, tests fail without obvious cause, scope creep, STOP.md created, uncertainty > 30%.
+- **Stop/Escalate IF**: Loop detected, commits wrong, tests fail without obvious cause, scope creep, uncertainty > 30%.
 - **Intervene IF**: Ambiguous task, flawed design, missing context.
 
 ### Autonomy Guidelines
@@ -59,7 +59,7 @@ Use local `.millstone/tasklist.md` for solo or personal projects; use the MCP pr
 ### Exit Codes & Recovery
 - **Exit 0 (Success)**: Verify with `git log -1`, continue if appropriate.
 - **Exit 1 (Halted)**: Diagnose cause.
-    1. Check `.millstone/STOP.md` (Sanity check failure).
+    1. Check the run log for the halt reason and any advisory sanity flags.
     2. Check output (LoC threshold).
     3. Check output (Sensitive files).
     4. Check output (Loop detection).

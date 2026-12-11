@@ -3969,6 +3969,7 @@ class Orchestrator:
             git_diff=git_diff,
             load_prompt_callback=self.load_prompt,
             run_agent_callback=self.run_agent,
+            pinned_task_context=self._with_pinned_task("", self._task_for_prompt()),
         )
 
     def sanity_check_review(self, review_output: str) -> str | None:
@@ -4525,8 +4526,10 @@ class Orchestrator:
             # Try to parse verdict first - if parseable, review is actionable
             approved, decision = self.is_approved(review_output)
 
-            # Only sanity check if we couldn't parse a valid verdict
-            # This allows reviewers like Codex that output just JSON without markdown
+            # Give sanity and the builder the same excerpt when structured feedback is absent.
+            review_excerpt = review_output[:4000]
+            if len(review_output) > len(review_excerpt):
+                review_excerpt += "\n\n[Review excerpt truncated]"
             review_sanity_flag: str | None = None
             if decision is None:
                 is_empty_fallback = (
@@ -4534,7 +4537,7 @@ class Orchestrator:
                     and "REQUEST_CHANGES" in review_output
                 )
                 if not is_empty_fallback:
-                    review_sanity_flag = self.sanity_check_review(review_output)
+                    review_sanity_flag = self.sanity_check_review(review_excerpt)
                     if review_sanity_flag:
                         print(f"WARN: Review sanity check flagged: {review_sanity_flag}")
                         # Treat unparseable + flagged review as REQUEST_CHANGES
@@ -4572,7 +4575,7 @@ class Orchestrator:
                         if feedback_text:
                             feedback_text += "\n\n"
                         feedback_text += f"Review findings:\n{details}"
-            feedback_text = feedback_text or review_output[:4000]
+            feedback_text = feedback_text or review_excerpt
             if review_sanity_flag:
                 feedback_text = (
                     f"[Review sanity check flagged: {review_sanity_flag}]\n\n" + feedback_text
