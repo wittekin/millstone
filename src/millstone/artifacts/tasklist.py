@@ -237,8 +237,8 @@ class TasklistManager:
         metadata = self._parse_task_metadata(task_text)
         return metadata.get("context_file")
 
-    def extract_current_task_group(self) -> str | None:
-        """Extract the group name for the first unchecked task from the tasklist.
+    def extract_current_task_group(self, *, task_id: str | None = None) -> str | None:
+        """Extract the group for a pinned task or the first unchecked task.
 
         Looks for `## Group: <name>` section headers. Tasks inherit the group from
         the most recent Group header before them in the file.
@@ -252,8 +252,22 @@ class TasklistManager:
 
         content = read_project_text(tasklist_path)
 
-        # Find the position of the first unchecked task
-        task_match = re.search(r"^- \[ \]", content, re.MULTILINE)
+        if task_id is None:
+            task_match = re.search(r"^- \[ \]", content, re.MULTILINE)
+        else:
+            record = next(
+                (
+                    record
+                    for record in self._task_records(self._extract_tasks(content))
+                    if record["task_id"] == task_id
+                ),
+                None,
+            )
+            if record is None:
+                return None
+            task_match = list(
+                re.finditer(r"^- \[[ x]\] .+", content, re.MULTILINE | re.IGNORECASE)
+            )[record["index"]]
         if not task_match:
             return None
 
@@ -424,8 +438,10 @@ class TasklistManager:
         self,
         original_content: str,
         new_content: str,
+        *,
+        selected_task_id: str | None = None,
     ) -> tuple[bool, str]:
-        """Validate that only the first unchecked task was marked complete.
+        """Validate that only the selected task was marked complete.
 
         Returns:
             Tuple of (is_valid, reason). Reason is empty when valid.
@@ -433,26 +449,33 @@ class TasklistManager:
         original_tasks = self._extract_tasks(original_content)
         new_tasks = self._extract_tasks(new_content)
 
-        if not original_tasks or not new_tasks:
+        if not original_tasks or (not new_tasks and selected_task_id is None):
             return True, ""
 
-        first_unchecked = next(
-            (i for i, (checked, _) in enumerate(original_tasks) if not checked),
-            None,
-        )
+        if selected_task_id is None:
+            task_index = next(
+                (i for i, (checked, _) in enumerate(original_tasks) if not checked), None
+            )
+        else:
+            task_index = next(
+                (
+                    record["index"]
+                    for record in self._task_records(original_tasks)
+                    if record["task_id"] == selected_task_id and not record["checked"]
+                ),
+                None,
+            )
 
         if len(new_tasks) < len(original_tasks):
             if (
-                first_unchecked is not None
+                task_index is not None
                 and len(new_tasks) == len(original_tasks) - 1
                 and (
                     self._has_completed_summary_section(original_content)
                     or self._has_completed_summary_section(new_content)
                 )
             ):
-                expected_tasks = (
-                    original_tasks[:first_unchecked] + original_tasks[first_unchecked + 1 :]
-                )
+                expected_tasks = original_tasks[:task_index] + original_tasks[task_index + 1 :]
                 if new_tasks == expected_tasks:
                     return True, ""
             return (
@@ -481,10 +504,16 @@ class TasklistManager:
                 f"Multiple tasks were marked complete ({len(checkoffs)}).",
             )
 
-        if first_unchecked is None:
+        if selected_task_id is not None:
+            index = checkoffs[0]
+            if index != task_index or original_tasks[index][1] != new_tasks[index][1]:
+                return False, f"Only unchanged task {selected_task_id!r} may be marked complete."
+            return True, ""
+
+        if task_index is None:
             return False, "No unchecked tasks remained, but a task was marked complete."
 
-        if checkoffs[0] != first_unchecked:
+        if checkoffs[0] != task_index:
             return (
                 False,
                 "A later task was marked complete before the first unchecked task.",
@@ -825,8 +854,9 @@ class TasklistManager:
             return []
 
         content = read_project_text(tasklist_path)
-        tasks = self._extract_tasks(content)
+        return self._task_records(self._extract_tasks(content))
 
+    def _task_records(self, tasks: list[tuple[bool, str]]) -> list[dict]:
         used: set[str] = set()
         results: list[dict] = []
         for index, (checked, raw_text) in enumerate(tasks):

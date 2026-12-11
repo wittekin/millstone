@@ -20,6 +20,7 @@ import tempfile
 import time
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
+from hashlib import sha256
 from importlib.resources import files
 from pathlib import Path
 from typing import Any, cast
@@ -32,6 +33,7 @@ from millstone.agent_providers import (
     get_provider,
     list_providers,
 )
+from millstone.artifact_providers.file import FileTasklistProvider
 from millstone.artifact_providers.tk import TkTasklistProvider
 from millstone.artifacts.eval_manager import EvalManager
 from millstone.artifacts.evidence_store import (
@@ -107,6 +109,7 @@ class BuilderArtifact:
     builder_committed: bool = False
     task_repair: TasklistItem | None = None
     sanity_flags: str | None = None
+    review_base: str | None = None
 
 
 @dataclass
@@ -2242,7 +2245,7 @@ class Orchestrator:
                 "- Do NOT check off tasks or rewrite task text.\n"
                 "- The worktree control plane owns tasklist updates.\n"
             )
-        return prompt
+        return self._with_pinned_task(prompt, self._task_for_prompt())
 
     def _tasklist_fix_scope_notes(self) -> str:
         if not self._tasklist_fix_enabled():
@@ -2336,11 +2339,12 @@ class Orchestrator:
             return self._selected_task_item
         if not self._current_task_id:
             return None
-        with contextlib.suppress(Exception):
-            item = self._outer_loop_manager.tasklist_provider.get_task(self._current_task_id)
-            if item is not None:
-                self._selected_task_item = item
-                return item
+        if not self.task:
+            with contextlib.suppress(Exception):
+                item = self._outer_loop_manager.tasklist_provider.get_task(self._current_task_id)
+                if item is not None:
+                    self._selected_task_item = item
+                    return item
         self._selected_task_item = self._build_current_task_item()
         return self._selected_task_item
 
@@ -2365,38 +2369,58 @@ class Orchestrator:
             lines.append("- Acceptance Criteria: <none>")
         return "\n".join(lines)
 
-    def _selected_task_scope_block(self) -> str:
-        from millstone.artifact_providers.file import FileTasklistProvider
-
+    def _task_for_prompt(self) -> TasklistItem | None:
+        """Use the pinned record, with a local preview before the run selects a task."""
+        task = self._get_selected_task_item()
+        if task is not None or self.task or self._selected_task_line:
+            return task
         provider = self._outer_loop_manager.tasklist_provider
         if isinstance(provider, FileTasklistProvider):
-            selected_task_line = self._selected_task_line or self.extract_current_task_line()
-            if selected_task_line:
-                return (
-                    "This run may complete only the following task line:\n\n"
-                    f"```md\n{selected_task_line}\n```\n\n"
-                    "Do not implement, prepare, or partially complete work from any later task, "
-                    "even if the files overlap.\n"
-                )
+            return next(
+                (item for item in provider.list_tasks() if item.status == TaskStatus.todo), None
+            )
+        return None
 
-        task = self._get_selected_task_item()
+    @staticmethod
+    def _task_acceptance_criteria(task: TasklistItem | None) -> list[str]:
         if task is None:
-            return ""
-        return (
-            "This run may complete only the following selected task:\n\n"
-            f"```text\n{self._render_task_item(task)}\n```\n\n"
-            "Do not implement, prepare, or partially complete work from any other task, "
-            "even if the files overlap.\n"
-        )
+            return []
+        return task.acceptance_criteria or ([task.criteria] if task.criteria else [])
 
-    def _current_task_acceptance_criteria(self) -> list[str]:
-        task = self._get_selected_task_item()
+    def _with_pinned_task(self, prompt: str, task: TasklistItem | None) -> str:
+        """Place the authoritative task and its requirements ahead of role instructions."""
+        task_text = self.task or self._selected_task_line
+        lines = ["## Pinned Task", ""]
         if task is not None:
-            if task.acceptance_criteria:
-                return task.acceptance_criteria
-            if task.criteria:
-                return [task.criteria]
-        return self.extract_current_task_acceptance_criteria()
+            lines.append(f"ID: {task.task_id}")
+            if not self.task:
+                if isinstance(self._outer_loop_manager.tasklist_provider, FileTasklistProvider):
+                    if task.raw:
+                        task_text = f"- [ ] {task.raw.splitlines()[0]}"
+                    else:
+                        task_text = task_text or task.title
+                else:
+                    task_text = task.title
+        if not task_text:
+            return prompt
+        lines.append(task_text)
+        if task is not None:
+            for name, value in (
+                ("Tests", task.tests),
+                ("Risk", task.risk),
+                ("Design reference", task.design_ref),
+                ("Opportunity reference", task.opportunity_ref),
+                ("Context reference", task.context),
+            ):
+                if value:
+                    lines.append(f"{name}: {value}")
+        criteria = self._task_acceptance_criteria(task)
+        if criteria:
+            lines.append("Acceptance criteria:")
+            lines.extend(f"- {criterion}" for criterion in criteria)
+        else:
+            lines.append("Acceptance criteria: none recorded.")
+        return "\n".join(lines) + "\n\n---\n\n" + prompt
 
     def _tasklist_fix_targeted_update_instruction(self) -> str:
         task = self._get_selected_task_item()
@@ -2566,8 +2590,12 @@ class Orchestrator:
         return self._tasklist_manager.extract_current_task_risk()
 
     def extract_current_task_context_file(self) -> str | None:
+        if self._selected_task_item is not None:
+            return self._selected_task_item.context
         if self._selected_task_context_file:
             return self._selected_task_context_file
+        if self._selected_task_line or self.task:
+            return None
         return self._tasklist_manager.extract_current_task_context_file()
 
     def extract_current_task_group(self) -> str | None:
@@ -3792,28 +3820,26 @@ class Orchestrator:
         If the task has a context file annotation (<!-- context: path -->), the
         content of that file is also appended to the prompt.
         """
+        task = self._task_for_prompt()
         prompt = self.load_prompt("tasklist_prompt.md")
         prompt = prompt.replace("{{WORKING_DIRECTORY}}", str(self.repo_dir))
-        prompt = self._apply_provider_placeholders(
-            prompt,
-            self._outer_loop_manager.tasklist_provider.get_prompt_placeholders(),
-        )
+        placeholders = self._outer_loop_manager.tasklist_provider.get_prompt_placeholders()
+        if self.no_tasklist_edits or self._tasklist_fix_enabled():
+            placeholders["TASKLIST_COMPLETE_INSTRUCTIONS"] = (
+                "Leave the tasklist unchanged. Millstone handles tasklist updates."
+            )
+        prompt = self._apply_provider_placeholders(prompt, placeholders)
         # Backward-compat: custom --prompts-dir templates may still use {{TASKLIST_PATH}}
         prompt = prompt.replace("{{TASKLIST_PATH}}", self.tasklist)
 
-        # Inject acceptance criteria for the builder
-        acceptance_criteria = self._current_task_acceptance_criteria()
+        # Retain the criteria token for custom templates.
+        acceptance_criteria = self._task_acceptance_criteria(task)
         if acceptance_criteria:
             criteria_lines = "\n".join(f"- {c}" for c in acceptance_criteria)
             criteria_blurb = f"\nYour implementation must satisfy:\n{criteria_lines}\n"
         else:
             criteria_blurb = ""
         prompt = prompt.replace("{{ACCEPTANCE_CRITERIA}}", criteria_blurb)
-
-        selected_scope = self._selected_task_scope_block()
-        if selected_scope:
-            prompt += "\n\n---\n\n## Selected Task\n\n"
-            prompt += selected_scope
 
         # Append group context if available
         group_context = self.get_group_context()
@@ -3836,7 +3862,7 @@ class Orchestrator:
         if tasklist_fix_notes:
             prompt += f"\n\n---\n\n{tasklist_fix_notes}"
 
-        return prompt
+        return self._with_pinned_task(prompt, task)
 
     def get_review_prompt(
         self,
@@ -3844,8 +3870,10 @@ class Orchestrator:
         git_diff: str | None = None,
         task_repair: TasklistItem | None = None,
         sanity_flags: str | None = None,
+        review_base: str | None = None,
     ) -> str:
         """Generate prompt for review."""
+        task = self._task_for_prompt()
         prompt = self.load_prompt("review_prompt.md")
         prompt = prompt.replace("{{WORKING_DIRECTORY}}", str(self.repo_dir))
         # Backward-compat: custom --prompts-dir templates may still contain the
@@ -3856,12 +3884,8 @@ class Orchestrator:
             prompt,
             self._outer_loop_manager.tasklist_provider.get_prompt_placeholders(),
         )
-        if "{{GIT_DIFF}}" in prompt:
-            prompt = prompt.replace("{{GIT_DIFF}}", git_diff or "")
-        if "{{AUTHOR_OUTPUT}}" in prompt:
-            prompt = prompt.replace("{{AUTHOR_OUTPUT}}", builder_output)
-        # Inject acceptance criteria for the reviewer
-        acceptance_criteria = self._current_task_acceptance_criteria()
+        # Retain the criteria token for custom templates.
+        acceptance_criteria = self._task_acceptance_criteria(task)
         if acceptance_criteria:
             criteria_lines = "\n".join(f"- {c}" for c in acceptance_criteria)
             criteria_blurb = f"Verify each criterion is met:\n{criteria_lines}\n\n"
@@ -3877,15 +3901,20 @@ class Orchestrator:
                 "Evaluate these flags as part of your review — they may be false positives:\n\n"
                 f"{sanity_flags}\n"
             )
-        if "{{SANITY_FLAGS}}" in prompt:
-            prompt = prompt.replace("{{SANITY_FLAGS}}", sanity_blurb)
-        elif sanity_blurb:
+        if "{{SANITY_FLAGS}}" not in prompt and sanity_blurb:
             prompt += sanity_blurb
-        selected_scope = self._selected_task_scope_block()
-        if selected_scope:
-            prompt += "\n\n---\n\n## Review Scope\n\n"
-            prompt += selected_scope + "\n"
-            prompt += "Flag work that spills into later tasks as out of scope.\n"
+        snapshot = ""
+        if review_base:
+            diff_digest = sha256((git_diff or "").encode("utf-8")).hexdigest()
+            snapshot = f"Review base {review_base}. Candidate diff SHA-256 {diff_digest}."
+        inputs = {
+            "{{GIT_DIFF}}": git_diff or "",
+            "{{AUTHOR_OUTPUT}}": builder_output,
+            "{{ACCEPTANCE_CRITERIA}}": criteria_blurb,
+            "{{SANITY_FLAGS}}": sanity_blurb,
+            "{{REVIEW_SNAPSHOT}}": snapshot,
+        }
+        prompt = re.sub(r"\{\{[A-Z_]+\}\}", lambda match: inputs.get(match[0], match[0]), prompt)
         if self._tasklist_fix_enabled():
             prompt += "\n\n---\n\n## Tasklist Repair Review\n\n"
             prompt += (
@@ -3912,7 +3941,7 @@ class Orchestrator:
             ):
                 prompt += "\nReviewer-recommended tasklist fix:\n\n"
                 prompt += f"{self._task_impossible_decision.tasklist_fix_recommendation}\n"
-        return prompt
+        return self._with_pinned_task(prompt, task)
 
     def get_compact_prompt(self) -> str:
         """Generate prompt for tasklist compaction."""
@@ -3961,6 +3990,7 @@ class Orchestrator:
             log_callback=self.log,
             save_state_callback=self.save_state,
             git_callback=self.git,
+            selected_task_id=self._current_task_id,
         )
         if skip_consumed:
             self._skip_mechanical_checks = False
@@ -4033,29 +4063,11 @@ class Orchestrator:
 
     def _build_scoped_feedback_prompt(self, feedback: str) -> str:
         """Return follow-up builder instructions that preserve single-task scope."""
-        parts = [
-            "Address this review feedback while staying strictly within the selected task scope.",
-        ]
-
-        selected_task_line = self._selected_task_line or (
-            self.extract_current_task_line() if not self.task else self.task
+        prompt = self.get_task_prompt() if self.task else self.get_tasklist_prompt()
+        return (
+            f"{prompt}\n\n## Review Feedback\n\n"
+            f"Revise the candidate for the pinned task using this feedback.\n\n{feedback}"
         )
-        if selected_task_line:
-            parts.extend(
-                [
-                    "",
-                    "Selected task for this run:",
-                    selected_task_line,
-                    "",
-                    "Out of scope: every other task in the tasklist, even if the same files are touched.",
-                ]
-            )
-
-        parts.extend(["", "Review feedback:", "", feedback])
-        tasklist_fix_notes = self._tasklist_fix_scope_notes()
-        if tasklist_fix_notes:
-            parts.extend(["", tasklist_fix_notes])
-        return "\n".join(parts)
 
     def _task_impossible_feedback(self, decision: ReviewDecision) -> str:
         parts = [
@@ -4075,8 +4087,6 @@ class Orchestrator:
         Returns:
             True if task was approved and committed, False otherwise.
         """
-        from millstone.artifact_providers.file import FileTasklistProvider
-
         self._capability_gate.assert_permitted(CapabilityTier.C1_LOCAL_WRITE)
 
         # Reset per-task state
@@ -4107,140 +4117,98 @@ class Orchestrator:
         self._selected_task_title = None
         self._selected_task_context_file = None
 
-        # Determine task text and metadata
-        _mcp_task_item: Any = None  # Set when MCP provider supplies the current task
+        # Pin identity and task metadata together before invoking either role.
         resume_state = self._resumed_task_state or {}
         self._resumed_task_state = None
         review_feedback = resume_state.get("review_feedback")
-        restored_task_state = resume_state if not self.task and review_feedback is None else None
+        restored_task_state = (
+            resume_state
+            if not self.task and (review_feedback is None or resume_state.get("selected_task_item"))
+            else None
+        )
+        provider = self._outer_loop_manager.tasklist_provider
 
         if self.task:
-            task_display = self.task[:50] + "..." if len(self.task) > 50 else self.task
-            self.current_task_title = task_display
+            self.current_task_title = self.task[:50] + "..." if len(self.task) > 50 else self.task
             task_text = self.task
-            # --task mode still supports metadata parsing (e.g., "  - Risk: high")
-            task_metadata = self._tasklist_manager._parse_task_metadata(task_text)
-            self.apply_risk_settings(task_metadata.get("risk"))
+            metadata = self._tasklist_manager._parse_task_metadata(task_text)
+            self._current_task_id = metadata.get("task_id") or (
+                re.sub(r"[^a-z0-9]+", "-", task_text.lower()).strip("-")[:30] or None
+            )
+            self.apply_risk_settings(metadata.get("risk"))
             self.current_task_group = None
-            self._selected_task_title = self.current_task_title
             self._selected_task_line = task_text
-            self._selected_task_context_file = task_metadata.get("context")
+            self._selected_task_context_file = metadata.get("context")
         elif restored_task_state:
             self.current_task_title = restored_task_state.get("selected_task_title") or "task"
             task_text = restored_task_state.get("current_task_text") or self.current_task_title
+            self._current_task_id = restored_task_state.get("current_task_id")
             self.apply_risk_settings(restored_task_state.get("current_task_risk"))
             self.current_task_group = restored_task_state.get("current_task_group")
-            self._selected_task_title = self.current_task_title
             self._selected_task_line = restored_task_state.get("selected_task_line") or task_text
             self._selected_task_context_file = restored_task_state.get("selected_task_context_file")
             self._selected_task_item = self._deserialize_task_item(
                 restored_task_state.get("selected_task_item")
             )
         else:
-            # For remote-backed providers (MCP, beads, jira, ...) derive task
-            # title and ID from the provider directly. Prefer ready-aware
-            # filtering when available so blocked tasks are skipped.
-            provider = self._outer_loop_manager.tasklist_provider
-            if not isinstance(provider, FileTasklistProvider):
-                # Use list_ready_tasks() when the provider supports it
-                # (ReadyAwareTasklistProvider protocol — beads, etc.) so we
-                # never pick a task whose dependencies are still open. Fall
-                # back to list_tasks() filtered by status for MCP/legacy.
-                ready_fn = getattr(provider, "list_ready_tasks", None)
-                if callable(ready_fn):
-                    pending = list(ready_fn())
-                else:
-                    pending = [
-                        t
-                        for t in provider.list_tasks()
-                        if t.status in (TaskStatus.todo, TaskStatus.in_progress)
-                    ]
-                if pending:
-                    _mcp_task_item = pending[0]
-                    self.current_task_title = _mcp_task_item.title or "task"
-                    task_text = self.current_task_title
-                    self.apply_risk_settings(_mcp_task_item.risk)
-                    self.current_task_group = None
-                    self._selected_task_title = self.current_task_title
-                    self._selected_task_line = task_text
-                    self._selected_task_context_file = _mcp_task_item.context
-                else:
-                    self.current_task_title = "task"
-                    task_text = self.current_task_title
-                    self.apply_risk_settings(None)
-                    self.current_task_group = None
-                    self._selected_task_title = self.current_task_title
-                    self._selected_task_line = task_text
-                    self._selected_task_context_file = None
-            else:
-                self.current_task_title = self.extract_current_task_title() or "task"
-                task_text = self.current_task_title
-                self._selected_task_line = self.extract_current_task_line()
-                self._selected_task_title = self.current_task_title
-                self._selected_task_context_file = (
-                    self._tasklist_manager.extract_current_task_context_file()
+            ready = getattr(provider, "list_ready_tasks", None)
+            pending = (
+                ready()
+                if callable(ready)
+                else (
+                    item
+                    for item in provider.list_tasks()
+                    if item.status in (TaskStatus.todo, TaskStatus.in_progress)
                 )
-                self.apply_risk_settings(self.extract_current_task_risk())
-                self.current_task_group = self.extract_current_task_group()
+            )
+            selected = next(iter(pending), None)
+            if selected is None:
+                progress("No task remained available to pin.")
+                return False
+            self._selected_task_item = selected
+            self._current_task_id = selected.task_id
+            self.current_task_title = selected.title or "task"
+            task_text = self.current_task_title
+            self.apply_risk_settings(selected.risk)
+            self.current_task_group = None
+            self._selected_task_line = selected.title
+            self._selected_task_context_file = selected.context
+            if isinstance(provider, FileTasklistProvider):
+                self.current_task_group = self._tasklist_manager.extract_current_task_group(
+                    task_id=selected.task_id
+                )
+                if selected.raw:
+                    self._selected_task_line = f"- [ ] {selected.raw.splitlines()[0]}"
 
+        self._selected_task_title = self.current_task_title
         self._current_task_text = task_text
-        # Prefer canonical task_id from metadata (stable, ontology-compliant identity).
-        # When an MCP provider supplied the task, use its remote ID directly.
-        if restored_task_state and restored_task_state.get("current_task_id"):
-            self._current_task_id = restored_task_state["current_task_id"]
-        elif _mcp_task_item is not None:
-            self._current_task_id = _mcp_task_item.task_id
-        elif self.task:
-            _task_meta = self._tasklist_manager._parse_task_metadata(task_text)
-            self._current_task_id = _task_meta.get("task_id") or (
-                re.sub(r"[^a-z0-9]+", "-", task_text.lower()).strip("-")[:30] or None
-            )
-        else:
-            # In tasklist mode, use the raw block (title + indented metadata) so that
-            # "- ID: my-task" lines are visible to the parser.
-            _task_meta = self._tasklist_manager.extract_current_task_metadata()
-            self._current_task_id = _task_meta.get("task_id") or (
-                re.sub(r"[^a-z0-9]+", "-", task_text.lower()).strip("-")[:30] or None
-            )
+        self._get_selected_task_item()
 
-        if _mcp_task_item is not None:
-            self._selected_task_item = _mcp_task_item
-        if not self.task and self._selected_task_item is None:
-            with contextlib.suppress(Exception):
-                provider = self._outer_loop_manager.tasklist_provider
-                ready_fn = getattr(provider, "list_ready_tasks", None)
-                if callable(ready_fn):
-                    pending_provider_tasks = list(ready_fn())
-                else:
-                    pending_provider_tasks = [
-                        t
-                        for t in provider.list_tasks()
-                        if t.status in (TaskStatus.todo, TaskStatus.in_progress)
-                    ]
-                if pending_provider_tasks:
-                    self._selected_task_item = pending_provider_tasks[0]
-                    self._current_task_id = self._selected_task_item.task_id
-                    self.current_task_title = (
-                        self._selected_task_item.title or self.current_task_title
+        if review_feedback is not None:
+            live_task = self._selected_task_item
+            if not self.task and self._current_task_id:
+                live_task = None
+                try:
+                    ready = getattr(provider, "list_ready_tasks", None)
+                    if callable(ready):
+                        live_task = next(
+                            (item for item in ready() if item.task_id == self._current_task_id),
+                            None,
+                        )
+                    else:
+                        live_task = provider.get_task(self._current_task_id)
+                except Exception as exc:
+                    self.log(
+                        "saved_task_lookup_failed", task_id=self._current_task_id, error=str(exc)
                     )
-
-        if self._selected_task_item is None and self._current_task_id and not self.task:
-            with contextlib.suppress(Exception):
-                self._selected_task_item = self._outer_loop_manager.tasklist_provider.get_task(
-                    self._current_task_id
-                )
-        if self._selected_task_item is None:
-            self._selected_task_item = self._build_current_task_item()
-
-        if review_feedback is not None and (
-            resume_state.get("review_direct_task", False) != bool(self.task)
-            or resume_state.get("current_task_id") != self._current_task_id
-            or resume_state.get("current_task_text") != task_text
-            or resume_state.get("selected_task_item")
-            != self._serialize_task_item(self._selected_task_item)
-        ):
-            progress("The task awaiting review revisions no longer matches the selected task.")
-            return False
+            if (
+                resume_state.get("review_direct_task", False) != bool(self.task)
+                or resume_state.get("current_task_id") != self._current_task_id
+                or resume_state.get("current_task_text") != task_text
+                or resume_state.get("selected_task_item") != self._serialize_task_item(live_task)
+            ):
+                progress("The task awaiting review revisions no longer matches the pinned task.")
+                return False
 
         impossible_review = resume_state.get("task_impossible_review")
         if impossible_review is not None:
@@ -4409,16 +4377,6 @@ class Orchestrator:
                     f"{self._task_prefix()} Cycle {self.cycle + 1}/{self.max_cycles}: Applying fixes..."
                 )
                 msg = self._build_scoped_feedback_prompt(feedback)
-                if (
-                    review_feedback is not None
-                    and self.cycle == 0
-                    and not self.builder_session_id
-                    and not self._tasklist_fix_enabled()
-                ):
-                    task_prompt = (
-                        self.get_task_prompt() if self.task else self.get_tasklist_prompt()
-                    )
-                    msg = f"{task_prompt}\n\n{msg}"
                 output = self.run_agent(msg, resume=self.builder_session_id, role="author")
             else:
                 progress(f"{self._task_prefix()} Running builder...")
@@ -4437,6 +4395,7 @@ class Orchestrator:
             nonlocal pre_build_head
             current_head = self.git("rev-parse", "HEAD").strip()
             builder_committed = current_head != pre_build_head
+            review_base = pre_build_head
 
             if builder_committed:
                 progress(
@@ -4468,6 +4427,7 @@ class Orchestrator:
                 git_diff,
                 builder_committed=builder_committed,
                 task_repair=task_repair,
+                review_base=review_base,
             )
 
         def builder_validator(artifact: BuilderArtifact) -> tuple[bool, str | None]:
@@ -4505,6 +4465,7 @@ class Orchestrator:
                 # Update artifact with new state
                 artifact.output = retry_output
                 self._stage_untracked_files()  # Re-check for new untracked files
+                artifact.review_base = self.git("rev-parse", "HEAD").strip()
                 artifact.git_status = self.git("status", "--short")
                 artifact.git_diff = self.git("diff", "HEAD")
 
@@ -4544,6 +4505,7 @@ class Orchestrator:
                     artifact.git_diff,
                     artifact.task_repair,
                     sanity_flags=artifact.sanity_flags,
+                    review_base=artifact.review_base,
                 ),
                 role="reviewer",
                 output_schema="review_decision",
@@ -5327,7 +5289,11 @@ class Orchestrator:
             # For tasklist mode, run up to max_tasks
             for task_num in range(1, self.max_tasks + 1):
                 # Check if there are remaining tasks before starting
-                if not self.has_remaining_tasks():
+                review_pending = (
+                    self._resumed_task_state is not None
+                    and self._resumed_task_state.get("review_feedback") is not None
+                )
+                if not review_pending and not self.has_remaining_tasks():
                     remaining = self._remaining_count()
                     reason = "no_remaining_tasks"
                     if isinstance(remaining, int) and remaining > 0:

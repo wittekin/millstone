@@ -2427,10 +2427,10 @@ class TestTasklistFlag:
         orch = Orchestrator(tasklist=".millstone/tasklist.md")
         try:
             prompt = orch.get_tasklist_prompt()
-            assert "## Selected Task" in prompt
+            assert prompt.startswith("## Pinned Task")
             assert "- [ ] **Task One**: first task" in prompt
-            assert "This run may complete only the following task line" in prompt
-            assert "do not re-select the task yourself" in prompt
+            assert "Use the backlog for context about the pinned record." in prompt
+            assert "first unchecked" not in prompt.lower()
         finally:
             orch.cleanup()
 
@@ -2471,9 +2471,9 @@ class TestTasklistFlag:
         orch = Orchestrator(tasklist=".millstone/tasklist.md")
         try:
             prompt = orch.get_review_prompt()
-            assert "## Review Scope" in prompt
+            assert prompt.startswith("## Pinned Task")
             assert "- [ ] **Task One**: first task" in prompt
-            assert "Flag work that spills into later tasks as out of scope." in prompt
+            assert "work outside the pinned scope" in prompt
             assert "Explain which work should be reverted, deferred, or narrowed." in prompt
         finally:
             orch.cleanup()
@@ -2488,9 +2488,10 @@ class TestTasklistFlag:
         orch = Orchestrator(tasklist=".millstone/tasklist.md")
         try:
             prompt = orch._build_scoped_feedback_prompt("Remove work for Task Two.")
-            assert "Selected task for this run:" in prompt
+            assert prompt.startswith("## Pinned Task")
+            assert "## Review Feedback" in prompt
             assert "- [ ] **Task One**: first task" in prompt
-            assert "Out of scope: every other task in the tasklist" in prompt
+            assert "Keep all other tasks unchanged" in prompt
             assert "Remove work for Task Two." in prompt
         finally:
             orch.cleanup()
@@ -2985,7 +2986,7 @@ class TestDryRun:
             orch.run()
             captured = capsys.readouterr()
             assert "Builder Prompt" in captured.out
-            assert "Complete exactly one task" in captured.out
+            assert "Implement the pinned task in the working directory" in captured.out
         finally:
             orch.cleanup()
 
@@ -2996,7 +2997,7 @@ class TestDryRun:
             orch.run()
             captured = capsys.readouterr()
             assert "Review Prompt" in captured.out
-            assert "correctness, completeness, and merge safety" in captured.out
+            assert "Review the candidate diff for the pinned task" in captured.out
         finally:
             orch.cleanup()
 
@@ -5139,7 +5140,7 @@ class TestStatePersistence:
             def fake_run_agent(prompt, role="default", **kwargs):
                 if role == "author":
                     assert "Task 1" in prompt
-                    assert "Task 2" not in prompt.split("## Selected Task")[-1]
+                    assert "Task 2" not in prompt.split("\n\n---\n\n", 1)[0]
                     (temp_repo / "impl.py").write_text("value = 1\n")
                     return "Implemented Task 1."
                 if role == "reviewer":
@@ -14886,6 +14887,51 @@ class TestContextFileAnnotation:
 class TestAcceptanceCriteriaInjection:
     """Tests for acceptance criteria injection into builder and reviewer prompts."""
 
+    @pytest.mark.parametrize("has_criteria", [True, False])
+    def test_pinned_task_handoff_after_backlog_reorder(self, temp_repo, has_criteria):
+        tasklist = temp_repo / ".millstone" / "tasklist.md"
+        selected_block = "- [ ] Keep the legacy alias\n  - ID: timeout-alias\n"
+        criterion = "Existing configurations still load."
+        if has_criteria:
+            selected_block += f"  **Acceptance criteria:**\n    - {criterion}\n"
+        other_block = (
+            "- [ ] Remove dead code\n  - ID: remove-dead-code\n"
+            "  - Context: other-context.md\n"
+            "  **Acceptance criteria:**\n    - Remove only unreachable branches.\n"
+        )
+        (temp_repo / "other-context.md").write_text(
+            "Unrelated context for the other task.", encoding="utf-8"
+        )
+        tasklist.write_text(selected_block + "\n" + other_block, encoding="utf-8")
+        orch = Orchestrator()
+        try:
+            orch._selected_task_item = orch._outer_loop_manager.tasklist_provider.get_task(
+                "timeout-alias"
+            )
+            assert orch._selected_task_item is not None
+            tasklist.write_text(other_block + "\n" + selected_block, encoding="utf-8")
+
+            builder = orch.get_tasklist_prompt()
+            reviewer = orch.get_review_prompt(
+                builder_output="Builder claim", git_diff="Candidate diff", review_base="abc123"
+            )
+            revision = orch._build_scoped_feedback_prompt("Check the legacy fallback.")
+
+            handoff = builder.split("\n\n---\n\n", 1)[0]
+            for prompt in (builder, reviewer, revision):
+                assert prompt.startswith(handoff)
+                assert "ID: timeout-alias" in prompt
+                assert "Remove only unreachable branches." not in prompt
+                assert "Unrelated context for the other task." not in prompt
+                assert "first unchecked" not in prompt.lower()
+                assert (criterion in prompt) == has_criteria
+                assert ("Acceptance criteria: none recorded." in prompt) != has_criteria
+            assert reviewer.index("Review base abc123") < reviewer.index("Candidate diff")
+            assert reviewer.index("Candidate diff") < reviewer.index("Builder claim")
+            assert "Check the legacy fallback." in revision
+        finally:
+            orch.cleanup()
+
     def test_get_tasklist_prompt_includes_criteria(self, temp_repo):
         """get_tasklist_prompt injects acceptance criteria when present."""
         tasklist = temp_repo / ".millstone" / "tasklist.md"
@@ -14901,14 +14947,14 @@ class TestAcceptanceCriteriaInjection:
         orch = Orchestrator()
         try:
             prompt = orch.get_tasklist_prompt()
-            assert "Your implementation must satisfy:" in prompt
+            assert "Acceptance criteria:\n" in prompt
             assert "Retries up to 3 times" in prompt
             assert "Uses exponential backoff" in prompt
         finally:
             orch.cleanup()
 
     def test_get_tasklist_prompt_no_criteria_section_when_absent(self, temp_repo):
-        """get_tasklist_prompt has no criteria injection when task has none."""
+        """get_tasklist_prompt makes missing criteria explicit."""
         tasklist = temp_repo / ".millstone" / "tasklist.md"
         tasklist.parent.mkdir(parents=True, exist_ok=True)
         tasklist.write_text("# Tasklist\n\n- [ ] **Plain task**: nothing special\n")
@@ -14916,7 +14962,7 @@ class TestAcceptanceCriteriaInjection:
         orch = Orchestrator()
         try:
             prompt = orch.get_tasklist_prompt()
-            assert "Your implementation must satisfy:" not in prompt
+            assert "Acceptance criteria: none recorded." in prompt
             assert "{{ACCEPTANCE_CRITERIA}}" not in prompt
         finally:
             orch.cleanup()
@@ -14936,14 +14982,14 @@ class TestAcceptanceCriteriaInjection:
         orch = Orchestrator()
         try:
             prompt = orch.get_review_prompt(builder_output="done", git_diff="diff")
-            assert "Verify each criterion is met:" in prompt
+            assert "Acceptance criteria:\n" in prompt
             assert "Retries 3 times on 5xx" in prompt
             assert "Existing tests pass" in prompt
         finally:
             orch.cleanup()
 
     def test_get_review_prompt_no_criteria_section_when_absent(self, temp_repo):
-        """get_review_prompt has no criteria injection when task has none."""
+        """get_review_prompt makes missing criteria explicit."""
         tasklist = temp_repo / ".millstone" / "tasklist.md"
         tasklist.parent.mkdir(parents=True, exist_ok=True)
         tasklist.write_text("# Tasklist\n\n- [ ] **Plain task**: nothing special\n")
@@ -14951,7 +14997,7 @@ class TestAcceptanceCriteriaInjection:
         orch = Orchestrator()
         try:
             prompt = orch.get_review_prompt(builder_output="done", git_diff="diff")
-            assert "Verify each criterion is met:" not in prompt
+            assert "Acceptance criteria: none recorded." in prompt
             assert "{{ACCEPTANCE_CRITERIA}}" not in prompt
         finally:
             orch.cleanup()
@@ -18215,7 +18261,7 @@ class TestUncheckedTaskPreservation:
             Path(__file__).parent.parent / "src" / "millstone" / "prompts" / "tasklist_prompt.md"
         )
         content = prompt_path.read_text()
-        assert "Do not modify, reorganize, summarize, or remove any other task text" in content
+        assert "Keep all other tasks unchanged" in content
         # Ensure the old permissive rule is gone
         assert "adjust future task text" not in content
 

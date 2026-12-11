@@ -795,7 +795,7 @@ def test_tk_run_closes_only_the_selected_ticket_when_commit_succeeds(
     try:
         with stub_cli.patch(orch):
             assert orch.run() == (0 if commit_succeeds else 1)
-        assert "- ID: tk-ready" in stub_cli.calls[0].prompt
+        assert "\nID: tk-ready\n" in stub_cli.calls[0].prompt
         assert [task.task_id for task in tickets.list_ready_tasks()] == [
             "tk-blocked" if commit_succeeds else "tk-ready"
         ]

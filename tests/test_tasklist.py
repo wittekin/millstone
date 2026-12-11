@@ -4,6 +4,21 @@ from millstone.artifacts.tasklist import TasklistManager
 
 
 class TestTaskIds:
+    def test_checkoff_validation_follows_the_pinned_id(self, temp_repo):
+        manager = TasklistManager(repo_dir=temp_repo)
+        original = "- [ ] Later task\n  - ID: later\n- [ ] Selected task\n  - ID: pinned\n"
+        correct = original.replace("- [ ] Selected task", "- [x] Selected task")
+        wrong = original.replace("- [ ] Later task", "- [x] Later task")
+
+        assert manager.validate_single_task_completion(
+            original, correct, selected_task_id="pinned"
+        ) == (True, "")
+        valid, reason = manager.validate_single_task_completion(
+            original, wrong, selected_task_id="pinned"
+        )
+        assert valid is False
+        assert "'pinned'" in reason
+
     def test_parse_task_id_explicit(self, temp_repo):
         mgr = TasklistManager(repo_dir=temp_repo)
         meta = mgr._parse_task_metadata("**Title**: desc\n  - ID: my-task\n  - Risk: low\n")
@@ -64,6 +79,18 @@ class TestTaskIds:
 
 
 class TestTaskGroups:
+    def test_extract_group_for_pinned_task_after_reorder(self, temp_repo):
+        manager = TasklistManager(repo_dir=temp_repo)
+        tasklist = temp_repo / "docs" / "tasklist.md"
+        tasklist.write_text(
+            "## Group: Later\n- [ ] Later task\n  - ID: later\n"
+            "## Group: Selected\n- [ ] Selected task\n  - ID: pinned\n",
+            encoding="utf-8",
+        )
+
+        assert manager.extract_current_task_group() == "Later"
+        assert manager.extract_current_task_group(task_id="pinned") == "Selected"
+
     def test_extract_all_task_groups(self, temp_repo):
         mgr = TasklistManager(repo_dir=temp_repo)
         tasklist = temp_repo / "docs" / "tasklist.md"

@@ -1,49 +1,23 @@
-<role>
-Review the local uncommitted changes for correctness, completeness, and merge safety.
-Focus on blockers. Do not edit files.
-</role>
+Review the candidate diff for the pinned task. Work in `{{WORKING_DIRECTORY}}` and leave files unchanged.
 
-<context>
-Working directory: {{WORKING_DIRECTORY}}
-Task source: {{TASKLIST_READ_INSTRUCTIONS}}
+{{TASKLIST_READ_INSTRUCTIONS}}
 
-Builder Output:
-{{AUTHOR_OUTPUT}}
+{{REVIEW_SNAPSHOT}}
 
-Git Diff:
+## Candidate Diff
+
 {{GIT_DIFF}}
-</context>
+
 {{SANITY_FLAGS}}
 
-<process>
-1. Use the selected task scope provided later in this prompt as the authoritative scope.
-   - Prefer that selected task over any broader inference from the diff.
-   - If the scope is unclear or inconsistent with the diff, state the assumption.
-2. If the diff is empty and the task required changes, return `REQUEST_CHANGES`.
-3. Review only issues that materially matter:
-{{ACCEPTANCE_CRITERIA}}- task completeness against explicit requirements
-- correctness, reliability, and safety
-- security or data-loss risk
-- verification quality relative to risk
-- future-task coherence problems introduced by this work
-4. If changes spill into later tasks, do not just say they are out of scope.
-   - Explain which work should be reverted, deferred, or narrowed.
-   - Give feedback that helps the builder keep the selected task complete while removing later-task spillover.
-5. If the selected task itself is impossible or contradictory, and the builder output credibly identifies that condition, return `TASK_IMPOSSIBLE`.
-   - Name the exact impossible condition.
-   - Recommend the smallest tasklist fix that would make the task satisfiable.
-6. For each finding, cite a file plus a stable locator when possible.
-7. For each materially changed interface, behavior, or artifact, give one representative case and one edge/error case when that adds clarity.
-</process>
+## Builder Report
 
-<output>
-Return one JSON object and nothing else.
-It must match the provided schema and include:
-- `status` (`APPROVED`, `REQUEST_CHANGES`, or `TASK_IMPOSSIBLE`)
-- `review`
-- `summary`
-- `findings`
-- `findings_by_severity`
-- `impossible_condition`
-- `tasklist_fix_recommendation`
-</output>
+{{AUTHOR_OUTPUT}}
+
+Independently verify each material requirement using the diff, relevant repository evidence, and available checks. Use the builder's report and sanity flags to guide investigation. Identify any material check you could not perform.
+
+Give actionable findings for incomplete requirements, regressions, reliability and safety risks, inadequate verification, or work outside the pinned scope. Explain which work should be reverted, deferred, or narrowed. Cite a file, triggering case, or check where possible. An empty diff warrants `REQUEST_CHANGES` when the task requires a change.
+
+Use `TASK_IMPOSSIBLE` when you can identify a specific impossible or contradictory requirement in the task. Describe the conflict and recommend the smallest task repair that would resolve it.
+
+Return one JSON object matching the provided schema. Include `status` (`APPROVED`, `REQUEST_CHANGES`, or `TASK_IMPOSSIBLE`), `review`, `summary`, `findings`, `findings_by_severity`, `impossible_condition`, and `tasklist_fix_recommendation`.

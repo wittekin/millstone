@@ -186,6 +186,20 @@ class TestReviewerFeedbackForwarding:
         assert "Add a regression test for the failing input." in second_author_prompt
 
     def test_continue_after_review_cycle_limit(self, stub_cli: StubCli, temp_repo: Path) -> None:
+        tasklist = temp_repo / ".millstone" / "tasklist.md"
+        first_task = (
+            "- [ ] Task 1: Do something\n"
+            "  - ID: pinned-task\n"
+            "  **Acceptance criteria:**\n"
+            "    - Preserve behavior for the original input.\n"
+        )
+        later_task = (
+            "- [ ] Task 2: Do another thing\n"
+            "  - ID: later-task\n"
+            "  **Acceptance criteria:**\n"
+            "    - Only the later task changes its output.\n"
+        )
+        tasklist.write_text(first_task + "\n" + later_task, encoding="utf-8")
         stub_cli.add(role="author", side_effect=_make_file_change(), output="Implemented.")
         stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
         stub_cli.add(role="reviewer", output=_REQUEST_CHANGES_JSON)
@@ -196,7 +210,6 @@ class TestReviewerFeedbackForwarding:
 
         state_path = temp_repo / ".millstone" / "state.json"
         checkpoint = state_path.read_bytes()
-        tasklist = temp_repo / ".millstone" / "tasklist.md"
         tasklist_text = tasklist.read_text(encoding="utf-8")
         assert "- [ ] Task 1: Do something" in tasklist_text
 
@@ -208,12 +221,19 @@ class TestReviewerFeedbackForwarding:
             assert mismatched.run() == 1
         assert len(stub_cli.calls) == calls_before_resume
         assert state_path.read_bytes() == checkpoint
-        tasklist.write_text(tasklist_text, encoding="utf-8")
+        tasklist.write_text(later_task + "\n" + first_task, encoding="utf-8")
+
+        finish_code = _make_file_change(content="def f() -> None: pass\n")
+
+        def revise(repo: Path):
+            finish_code(repo)
+            content = tasklist.read_text(encoding="utf-8")
+            tasklist.write_text(content.replace("- [ ] Task 1:", "- [x] Task 1:"), encoding="utf-8")
 
         stub_cli.add(
             role="author",
             output="Revised.",
-            side_effect=_make_file_change(content="def f() -> None: pass\n"),
+            side_effect=revise,
         )
         stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
         stub_cli.add(role="reviewer", output=_APPROVED_JSON)
@@ -233,10 +253,20 @@ class TestReviewerFeedbackForwarding:
         call = stub_cli.calls[calls_before_resume]
         assert call.role == "author"
         assert "- [ ] Task 1: Do something" in call.prompt
+        assert "ID: pinned-task" in call.prompt
+        assert "Preserve behavior for the original input." in call.prompt
+        assert "Only the later task changes its output." not in call.prompt
         assert call.prompt.count("feature.py:1: missing type annotations") == 1
+        review = next(
+            call for call in stub_cli.calls[calls_before_resume:] if call.role == "reviewer"
+        )
+        assert review.prompt.startswith(call.prompt.split("\n\n---\n\n", 1)[0])
         checks.assert_called_once()
         assert checks.call_args.kwargs["skip_mechanical_checks"] is False
         assert not state_path.exists()
+        assert tasklist.read_text(encoding="utf-8") == later_task + "\n" + first_task.replace(
+            "- [ ]", "- [x]", 1
+        )
         assert (temp_repo / "feature.py").read_text(encoding="utf-8") == "def f() -> None: pass\n"
         assert not resumed.git("status", "--porcelain").strip()
 
@@ -381,7 +411,7 @@ class TestPerRoleCliDispatch:
             if binary == "codex":
                 assert cmd[cmd.index("--sandbox") + 1] == "workspace-write"
                 assert "--json" in cmd
-                assert "<goal>" in kwargs["input"]
+                assert kwargs["input"].startswith("## Pinned Task\n\nID: ")
                 (Path(kwargs["cwd"]) / "feature.py").write_text("def f(): pass\n", encoding="utf-8")
                 return MagicMock(
                     stdout='{"type":"item.completed","item":{"type":"agent_message",'

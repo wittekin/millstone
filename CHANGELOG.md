@@ -6,6 +6,14 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+## [0.6.27] - 2026-12-11
+
+### Fixed
+
+- Give the builder, reviewer, and revision prompts the same pinned task ID and acceptance criteria. An empty criteria list stays empty even when the backlog order changes.
+- Present the candidate diff and its base before the builder's report. Resume pending review revisions by task ID and reject stale task records.
+- Validate tasklist completion against the pinned ID so a reordered backlog cannot redirect the checkoff.
+
 ## [0.6.26] - 2026-12-11
 
 ### Fixed
