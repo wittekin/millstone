@@ -38,7 +38,7 @@ millstone --cli codex --codex-yolo
 ## Notes
 
 - Millstone uses Codex's headless JSON event stream and sends prompts over stdin, including when resuming a session.
-- Builder runs request the `workspace-write` sandbox. Millstone commits the approved changes itself, so Codex can work with Git metadata protected. `codex_yolo` opts into bypassing Codex approvals and sandboxing and delegates the commit to Codex.
+- Implementation runs request the `workspace-write` sandbox. Codex drafts the commit message and Millstone verifies and commits the approved changes. `codex_yolo` opts into bypassing Codex approvals and sandboxing.
 - Structured review and sanity checks use `--output-schema` with a schema file in `.millstone/`. [Codex non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode)
 
 ## Further reading

@@ -60,14 +60,8 @@ def is_sanity_check(prompt: str) -> bool:
 
 
 def is_commit_prompt(prompt: str) -> bool:
-    """Check if this is the commit delegation prompt."""
-    lower = prompt.lower()
-    return (
-        "commit your changes" in lower
-        or "commit the changes" in lower
-        or "commit it now" in lower
-        or "stage all changes with `git add -a`" in lower
-    )
+    """Check if this is the commit-message prompt."""
+    return "<!-- prompt_name: commit_prompt.md -->" in prompt
 
 
 def do_commit(repo):
@@ -227,10 +221,7 @@ class ResponseBuilder:
                     None,
                 )
             elif is_commit_prompt(prompt):
-                if self._commit_success:
-                    return ("Committed changes.", lambda repo: do_commit(repo))
-                else:
-                    return ("Failed to commit.", None)
+                return ("Record the reviewed change", None)
             elif is_sanity_check(prompt):
                 return self._sanity_check_response
             else:
@@ -467,7 +458,7 @@ class TestFullFlow:
             # Should detect the early commit
             assert "Builder committed changes directly" in captured.out
             # Should skip commit delegation
-            assert "Skipping commit delegation" in captured.out
+            assert "Drafting commit message" not in captured.out
             assert orch.cycle == 1
         finally:
             orch.cleanup()
@@ -511,9 +502,7 @@ class TestFullFlow:
             assert exit_code == 0
             captured = capsys.readouterr()
             assert "Builder committed changes directly" in captured.out
-            assert "Skipping commit delegation" in captured.out
-            # Should auto-commit the tasklist tick
-            assert "Auto-committed tasklist tick" in captured.out
+            assert "Drafting commit message" in captured.out
 
             # Verify no uncommitted changes remain
             status = _original_subprocess_run(
@@ -531,7 +520,7 @@ class TestFullFlow:
                 capture_output=True,
                 text=True,
             )
-            assert "Mark task complete" in log.stdout
+            assert "Record the reviewed change" in log.stdout
         finally:
             orch.cleanup()
 
@@ -588,7 +577,7 @@ class TestFullFlow:
                     None,
                 )
             elif is_commit_prompt(prompt):
-                return ("Committed changes.", lambda repo: do_commit(repo))
+                return ("Record the reviewed change", None)
             elif is_sanity_check(prompt):
                 return ('{"status": "OK"}', None)
             return ('{"status": "OK"}', None)
@@ -603,7 +592,7 @@ class TestFullFlow:
             # Cycle 1 should detect early commit
             assert "Builder committed changes directly" in captured.out
             # Cycle 2: builder didn't commit, so normal delegate_commit runs
-            assert "Delegating commit to builder" in captured.out
+            assert "Drafting commit message" in captured.out
 
             # Verify no uncommitted changes remain
             status = _original_subprocess_run(
@@ -699,14 +688,8 @@ class TestFullFlow:
             real_mock = make_mock_runner(temp_repo, responses)
 
             def mock_with_commit_failure(cmd, **kwargs):
-                # Intercept the tasklist auto-commit
-                if (
-                    cmd[0] == "git"
-                    and cmd[1] == "commit"
-                    and len(cmd) > 3
-                    and "Mark task complete" in cmd[3]
-                ):
-                    return MagicMock(returncode=1, stdout=b"", stderr=b"commit failed")
+                if cmd[:2] == ["git", "commit"]:
+                    raise subprocess.CalledProcessError(1, cmd, stderr="commit failed")
                 return real_mock(cmd, **kwargs)
 
             with patch("subprocess.run", side_effect=mock_with_commit_failure):
@@ -717,7 +700,7 @@ class TestFullFlow:
             assert exit_code == 1
             captured = capsys.readouterr()
             # Should report the failed tasklist commit
-            assert "ERROR: git commit for tasklist failed" in captured.out
+            assert "Git commit failed: commit failed" in captured.out
         finally:
             orch.cleanup()
 
@@ -845,71 +828,24 @@ class TestFullFlow:
 
 
 class TestCommitBehavior:
-    """Tests for commit delegation behavior."""
+    """The commit includes the code and the reviewed unstaged tasklist tick."""
 
-    def test_auto_commits_tasklist_when_builder_forgets(self, temp_repo, capsys):
-        """
-        Regression test for tasklist commit bug.
-
-        Scenario: Builder commits code changes but forgets to stage the
-        tasklist tick (docs/tasklist.md). Previously this would halt
-        with "COMMIT FAILED".
-
-        Expected: Orchestrator auto-commits the tasklist tick and continues.
-        """
-
-        def make_change_and_tick_tasklist(repo):
-            """Make a code change AND tick the tasklist (but don't stage tasklist)."""
-            # Create code change
-            (repo / "feature.py").write_text("def new_feature():\n    pass\n")
-            # Tick the tasklist (mark task complete)
+    def test_commits_reviewed_unstaged_checkoff_with_code(self, temp_repo):
+        def change_and_tick_tasklist(repo):
+            (repo / "feature.py").write_text("def new_feature(): return True\n")
             tasklist = repo / "docs" / "tasklist.md"
-            content = tasklist.read_text()
-            content = content.replace("- [ ]", "- [x]", 1)
-            tasklist.write_text(content)
-            # Only stage the code, not the tasklist
-            _original_subprocess_run(["git", "add", "feature.py"], cwd=repo, capture_output=True)
+            tasklist.write_text(tasklist.read_text().replace("- [ ]", "- [x]", 1))
+            _original_subprocess_run(["git", "add", "feature.py"], cwd=repo, check=True)
 
-        def commit_code_only(repo):
-            """Commit only the staged code, leaving tasklist unstaged."""
-            _original_subprocess_run(
-                ["git", "commit", "-m", "Add feature"], cwd=repo, capture_output=True
-            )
-
-        responses = (
-            ResponseBuilder()
-            .on_builder(make_change_and_tick_tasklist, output="Done.")
-            .on_reviewer(approve=True)
-            .on_commit(success=True)
-            .build()
-        )
-
-        # Override the commit side effect to only commit code
-        original_responses = responses
-
-        def custom_responses(prompt, counts):
-            if is_commit_prompt(prompt):
-                return ("Committed.", commit_code_only)
-            return original_responses(prompt, counts)
-
+        responses = standard_approval_flow(change_and_tick_tasklist)
         orch = Orchestrator(max_tasks=1, tasklist="docs/tasklist.md")
         try:
-            with patch("subprocess.run", side_effect=make_mock_runner(temp_repo, custom_responses)):
-                exit_code = orch.run()
-
-            # Should succeed - orchestrator should auto-commit the tasklist
-            assert exit_code == 0, (
-                "Orchestrator should auto-commit tasklist.md when builder "
-                "forgets to stage it, not halt with COMMIT FAILED"
-            )
-
-            # Verify the tasklist was committed (working directory should be clean)
-            status = _original_subprocess_run(
-                ["git", "status", "--porcelain"], cwd=temp_repo, capture_output=True, text=True
-            )
-            assert status.stdout.strip() == "", (
-                "Working directory should be clean after auto-commit"
-            )
+            with patch("subprocess.run", side_effect=make_mock_runner(temp_repo, responses)):
+                assert orch.run() == 0
+            assert orch.git(
+                "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"
+            ).splitlines() == ["docs/tasklist.md", "feature.py"]
+            assert not orch.git("status", "--porcelain")
         finally:
             orch.cleanup()
 
@@ -1260,7 +1196,7 @@ class TestEvalGating:
 
     def test_eval_gate_runs_before_commit_in_task_flow(self, temp_repo):
         """Verify eval gate runs BEFORE commit in run_single_task when enabled."""
-        responses = standard_approval_flow()
+        responses = standard_approval_flow(make_file_change())
 
         orch = Orchestrator(max_tasks=1, eval_on_task="smoke")
         try:
@@ -1269,55 +1205,54 @@ class TestEvalGating:
             # Track the order of operations
             operation_order = []
 
-            original_delegate_commit = orch.delegate_commit
+            original_commit = orch._commit_reviewed_changes
 
             def tracking_eval_gate(task_text=""):
                 operation_order.append("eval_gate")
                 return True, {"failed_tests": [], "_passed": True}
 
-            def tracking_delegate_commit():
-                operation_order.append("delegate_commit")
-                return original_delegate_commit()
+            def tracking_commit(*args, **kwargs):
+                operation_order.append("commit")
+                return original_commit(*args, **kwargs)
 
             with patch.object(orch, "_run_eval_gate", side_effect=tracking_eval_gate):
-                with patch.object(orch, "delegate_commit", side_effect=tracking_delegate_commit):
+                with patch.object(orch, "_commit_reviewed_changes", side_effect=tracking_commit):
                     with patch(
                         "subprocess.run", side_effect=make_mock_runner(temp_repo, responses)
                     ):
                         orch.run()
 
-            # Verify eval_gate ran before delegate_commit
-            if "eval_gate" in operation_order and "delegate_commit" in operation_order:
-                assert operation_order.index("eval_gate") < operation_order.index("delegate_commit")
+            # Verify eval_gate ran before commit_review
+            assert operation_order == ["eval_gate", "commit"]
         finally:
             orch.cleanup()
 
     def test_eval_gate_failure_prevents_commit(self, temp_repo):
-        """When eval gate fails, delegate_commit should not be called."""
-        responses = standard_approval_flow()
+        """When eval gate fails, commit_review should not be called."""
+        responses = standard_approval_flow(make_file_change())
 
         orch = Orchestrator(max_tasks=1, eval_on_task="smoke")
         try:
             orch.baseline_eval = {"failed_tests": [], "_passed": True}
 
-            delegate_commit_called = {"value": False}
+            commit_review_called = {"value": False}
 
             def failing_eval_gate(task_text=""):
                 return False, {"failed_tests": ["test_fail.py::test_new"], "_passed": False}
 
-            def tracking_delegate_commit():
-                delegate_commit_called["value"] = True
+            def tracking_commit(*args, **kwargs):
+                commit_review_called["value"] = True
                 return True
 
             with patch.object(orch, "_run_eval_gate", side_effect=failing_eval_gate):
-                with patch.object(orch, "delegate_commit", side_effect=tracking_delegate_commit):
+                with patch.object(orch, "_commit_reviewed_changes", side_effect=tracking_commit):
                     with patch(
                         "subprocess.run", side_effect=make_mock_runner(temp_repo, responses)
                     ):
                         exit_code = orch.run()
 
             # Commit should NOT have been called
-            assert delegate_commit_called["value"] is False
+            assert commit_review_called["value"] is False
             # Should return failure exit code
             assert exit_code != 0
         finally:

@@ -71,7 +71,7 @@ Builder → Mechanical checks → Implementation sanity (advisory) → Reviewer 
 3. Implementation sanity check reads the pinned task and bounded candidate evidence. Any flag goes to the reviewer.
 4. Reviewer agent evaluates changes
 5. A review that fails to parse triggers an advisory sanity check on the same excerpt sent to the builder. Approval requires a valid structured verdict.
-6. Commit approved changes. Millstone commits for sandboxed Codex builders. Other builders handle their own commits.
+6. Ask the builder to draft a commit message from the approved diff. Millstone stages the approved content and verifies the resulting Git commit.
 7. If reviewer returns `TASK_IMPOSSIBLE`: stop early with a recommended tasklist fix by default; with `--allow-tasklist-fix`, let the builder repair the selected tasklist entry and corresponding code in the next cycle through the active tasklist provider
 
 ### Outer Loops (Self-Direction)
@@ -93,7 +93,7 @@ Analyze → Design → Plan → [Inner Loop]
 - `run_single_task()` - One task through build-review cycle
 - `mechanical_checks()` - LoC threshold, sensitive file detection
 - `sanity_check_impl()` / `sanity_check_review()` - Advisory checks on implementation evidence and fallback review feedback
-- `delegate_commit()` - Has builder commit its own changes
+- `_commit_reviewed_changes()` - Drafts a message and verifies the commit parent and tree
 
 **Outer loops**:
 - `run_eval()` - Run tests, store JSON results
@@ -118,7 +118,7 @@ Built-in templates are in `src/millstone/prompts/` with `{{PLACEHOLDER}}` substi
 | `review_prompt.md` | Reviewer: evaluate changes |
 | `sanity_check_impl.md` | Validate implementation isn't gibberish |
 | `sanity_check_review.md` | Validate review isn't gibberish |
-| `commit_prompt.md` | Builder: commit changes |
+| `commit_prompt.md` | Builder: draft a message for the approved changes |
 | `analyze_prompt.md` | Analysis agent: find opportunities |
 | `design_prompt.md` | Design agent: create implementation spec |
 | `review_design_prompt.md` | Review design for completeness |
@@ -129,6 +129,11 @@ Built-in templates are in `src/millstone/prompts/` with `{{PLACEHOLDER}}` substi
 | `plan_review_prompt.md` | Reviewer: evaluate generated plan/tasks |
 | `plan_fix_prompt.md` | Planner: revise tasks from feedback |
 | `compact_tasklist.md` | Compact completed tasks |
+
+Custom `commit_prompt.md` templates supplied with `--prompts-dir` should request only
+a commit message in plain text. Use `{{APPROVED_CHANGE}}` to position the approved
+diff. Millstone appends the diff when the placeholder is absent and adds the
+generated footer to the verified commit.
 
 ## Work Directory
 

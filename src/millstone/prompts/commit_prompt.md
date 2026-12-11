@@ -1,10 +1,5 @@
-The work is approved. Commit it now.
+Draft a Git commit message for the pinned task using the approved diff below. If a pending commit diff is supplied, describe that diff in the message.
 
-1. Stage all changes with `git add -A`.
-2. Write a clear commit message that matches the actual change.
-3. Commit immediately. Do not make more edits.
+Write a short subject that describes the actual change. Add a body when it explains why the change was needed or records a compatibility decision. Return only the message. Keep the checkout read-only. Millstone handles staging, committing, and the generated footer.
 
-Use:
-- a short summary line
-- an optional body when it adds value
-- the footer `Generated with millstone orchestrator`
+{{APPROVED_CHANGE}}

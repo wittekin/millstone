@@ -22,7 +22,7 @@ from millstone.policy.schemas import (
     parse_review_decision,
     parse_sanity_result,
 )
-from millstone.utils import progress, read_project_text
+from millstone.utils import read_project_text
 
 
 class InnerLoopManager:
@@ -33,7 +33,6 @@ class InnerLoopManager:
     - Mechanical checks (LoC threshold, sensitive files, dangerous patterns)
     - Implementation and review sanity checks
     - Review approval decision parsing
-    - Commit delegation
     - Single task execution through build-review cycle
     """
 
@@ -504,114 +503,3 @@ class InnerLoopManager:
             return decision.is_approved, decision
 
         return False, None
-
-    # =========================================================================
-    # Commit delegation
-    # =========================================================================
-
-    def delegate_commit(
-        self,
-        tasklist: str,
-        session_id: str | None,
-        load_prompt_callback: Callable[[str], str],
-        run_agent_callback: Callable[..., str],
-        log_callback: Callable[..., None] | None = None,
-        update_loc_baseline_callback: Callable[[], None] | None = None,
-        task_prefix: str = "",
-        git_callback: Callable[..., str] | None = None,
-    ) -> tuple[bool, dict | None]:
-        """Ask the builder agent to commit its changes.
-
-        The builder has full context of what it implemented and can write
-        better commit messages than the orchestrator parsing task text.
-        Uses the existing session if available, otherwise starts fresh.
-
-        If the builder commits code but leaves the tasklist unstaged
-        (a common oversight), we auto-commit the tasklist tick separately.
-
-        Args:
-            tasklist: Path to the tasklist file (relative to repo_dir).
-            session_id: Session ID for resuming builder conversation.
-            load_prompt_callback: Callback to load prompt templates.
-            run_agent_callback: Callback to invoke the LLM agent.
-            log_callback: Optional callback for logging events.
-            update_loc_baseline_callback: Optional callback to update LoC baseline.
-            task_prefix: Optional prefix for progress messages.
-            git_callback: Optional callback to run git commands. Falls back to self.git.
-
-        Returns:
-            Tuple of (success, failure_info) where:
-            - success: True if commit succeeded, False if failed.
-            - failure_info: Dict with status and builder_output if failed, else None.
-        """
-        import subprocess
-
-        # Use callback or fall back to internal git method
-        git = git_callback if git_callback else self.git
-
-        commit_prompt = load_prompt_callback("commit_prompt.md")
-
-        progress(f"{task_prefix} Delegating commit to builder...")
-        if session_id:
-            builder_output = run_agent_callback(commit_prompt, resume=session_id, role="builder")
-        else:
-            builder_output = run_agent_callback(commit_prompt, role="builder")
-
-        # Verify commit succeeded by checking for remaining changes
-        status = git("status", "--porcelain").strip()
-        if status:
-            # Check if the only remaining change is the tasklist file
-            # This happens when builder commits code but forgets to stage the tasklist tick
-            remaining_files = [line.split()[-1] for line in status.split("\n") if line.strip()]
-            tasklist_path = str(tasklist)
-
-            if len(remaining_files) == 1 and remaining_files[0] == tasklist_path:
-                # Auto-commit the tasklist tick
-                if log_callback:
-                    log_callback(
-                        "auto_commit_tasklist",
-                        reason="builder_forgot_to_stage_tasklist",
-                        file=tasklist_path,
-                    )
-                subprocess.run(
-                    ["git", "add", tasklist_path],
-                    cwd=self.repo_dir,
-                    capture_output=True,
-                )
-                subprocess.run(
-                    [
-                        "git",
-                        "commit",
-                        "-m",
-                        "Mark task complete in tasklist\n\nGenerated with millstone orchestrator",
-                    ],
-                    cwd=self.repo_dir,
-                    capture_output=True,
-                )
-                progress(f"{task_prefix} Auto-committed tasklist tick (builder forgot to stage it)")
-                # Verify again
-                status = git("status", "--porcelain").strip()
-                if not status:
-                    if update_loc_baseline_callback:
-                        update_loc_baseline_callback()
-                    return True, None
-
-            # There are still uncommitted changes - commit failed
-            # Log detailed diagnostics for debugging
-            if log_callback:
-                log_callback(
-                    "commit_failed",
-                    reason="uncommitted_changes_remain",
-                    status=status[:500],
-                    builder_output=builder_output[:2000],
-                )
-            # Return failure info for caller to display
-            return False, {
-                "status": status,
-                "builder_output": builder_output,
-            }
-
-        # Update LoC baseline so next task measures from this commit
-        if update_loc_baseline_callback:
-            update_loc_baseline_callback()
-        return True, None

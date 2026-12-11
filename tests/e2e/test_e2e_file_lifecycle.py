@@ -88,19 +88,13 @@ def _make_code_change(repo: Path) -> None:
     subprocess.run(["git", "add", "."], cwd=repo, capture_output=True, check=False)
 
 
-def _commit_with_tick(repo: Path) -> None:
-    """Tick the first unchecked task, stage all changes, and commit."""
+def _make_code_change_with_tick(repo: Path) -> None:
+    """Implement and check off the selected task before review."""
+    _make_code_change(repo)
     tasklist_path = repo / ".millstone" / "tasklist.md"
     content = tasklist_path.read_text(encoding="utf-8")
     content = content.replace("- [ ]", "- [x]", 1)
     tasklist_path.write_text(content, encoding="utf-8")
-    subprocess.run(["git", "add", "-A"], cwd=repo, capture_output=True, check=False)
-    subprocess.run(
-        ["git", "commit", "-m", "Stub: add type annotations"],
-        cwd=repo,
-        capture_output=True,
-        check=False,
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -160,7 +154,7 @@ class TestFullFileProviderCycle:
         stub_cli.add(role="reviewer", output=_PLAN_REVIEW_APPROVED)
 
         def make_unicode_code_change(repo: Path) -> None:
-            _make_code_change(repo)
+            _make_code_change_with_tick(repo)
             with (repo / "annotated.py").open("a", encoding="utf-8") as code:
                 code.write(f"\n# {_DESIGN_NOTE}\n")
 
@@ -172,11 +166,7 @@ class TestFullFileProviderCycle:
         )
         stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
         stub_cli.add(role="reviewer", output=_APPROVED_JSON)
-        stub_cli.add(
-            role="builder",
-            output="Committed.",
-            side_effect=_commit_with_tick,
-        )
+        stub_cli.add(role="builder", output="Implement the approved task")
 
         orch = Orchestrator(
             approve_opportunities=False,
@@ -247,44 +237,16 @@ def _make_code_change_for_docs(repo: Path) -> None:
     """Create a Python file and stage it (so git diff is non-empty)."""
     (repo / "impl.py").write_text("def stub(): pass\n")
     subprocess.run(["git", "add", "-A"], cwd=repo, capture_output=True, check=False)
-
-
-def _commit_docs_tasklist_tick(repo: Path) -> None:
-    """Tick docs/tasklist.md, stage all changes, and commit."""
     tasklist_path = repo / "docs" / "tasklist.md"
     content = tasklist_path.read_text()
     content = content.replace("- [ ]", "- [x]", 1)
     tasklist_path.write_text(content)
-    subprocess.run(["git", "add", "-A"], cwd=repo, capture_output=True, check=False)
-    subprocess.run(
-        ["git", "commit", "-m", "Stub: complete task"],
-        cwd=repo,
-        capture_output=True,
-        check=False,
-    )
 
 
-# Stub CLI binary script for Part B (run as a subprocess, acts as the 'claude' binary).
-# Routes responses based on CLI flags and prompt content.
-#   --json-schema with "HALT" enum  → sanity check OK JSON
-#   --json-schema without "HALT"    → reviewer APPROVED JSON
-#   prompt matches commit trigger     → commit staged changes only (no git add -A)
-#   otherwise                         → builder: tick docs/tasklist.md (tracked,
-#                                       hardcoded), create + stage impl.py only;
-#                                       leave the tick unstaged
-#
-# Remap correctness is proved by the orchestrator's own auto-commit logic, not by
-# prompt parsing.  The builder always ticks docs/tasklist.md but does NOT stage
-# the tick — only impl.py is staged.  After the commit step commits impl.py,
-# delegate_commit() sees docs/tasklist.md as a remaining unstaged change and
-# auto-commits it IFF self.tasklist == "docs/tasklist.md":
-#
-#   Remap OK:   tasklist == "docs/tasklist.md" → auto-commit fires → exit 0       ✓
-#   Remap fail: tasklist == ".millstone/tasklist.md" → path mismatch →
-#               commit failure → exit non-zero → assertion (a) catches it         ✓
+# The CLI stub uses the rendered backlog path and returns a message after approval.
 _STUB_CLAUDE_SCRIPT = textwrap.dedent("""\
     #!/usr/bin/env python3
-    import sys, subprocess, os
+    import sys, subprocess, os, re
     args = sys.argv[1:]
 
     # Handle version/availability checks (called by preflight_checks) without side effects.
@@ -306,31 +268,13 @@ _STUB_CLAUDE_SCRIPT = textwrap.dedent("""\
                   ' "findings": [], "findings_by_severity":'
                   ' {"critical": [], "high": [], "medium": [], "low": [], "nit": []},'
                   ' "impossible_condition": null, "tasklist_fix_recommendation": null}')
-    elif (
-        "approved by the reviewer" in prompt.lower()
-        or "commit it now" in prompt.lower()
-        or "stage all changes with `git add -a`" in prompt.lower()
-        or "generated with millstone orchestrator" in prompt.lower()
-    ):
-        # Commit step: commit only the changes staged in the builder step (impl.py).
-        # Do NOT git add -A — the docs/tasklist.md tick must remain unstaged so
-        # delegate_commit()'s auto-commit logic can verify the tasklist path match.
-        subprocess.run(
-            ["git", "commit", "-m", "Stub task\\n\\nGenerated with millstone orchestrator"],
-            cwd=cwd,
-            capture_output=True,
-        )
-        print("Committed.")
+    elif "<!-- prompt_name: commit_prompt.md -->" in prompt:
+        print("Implement the tracked task")
     else:
-        # Builder step: tick docs/tasklist.md (the git-tracked tasklist) but do NOT
-        # stage the tick.  Stage only impl.py.  This leaves docs/tasklist.md as an
-        # unstaged modification that delegate_commit() will auto-commit iff the
-        # orchestrator's resolved tasklist path matches "docs/tasklist.md".
-        docs_tl = os.path.join(cwd, "docs", "tasklist.md")
-        if os.path.exists(docs_tl):
-            txt = open(docs_tl).read()
-            if "- [ ]" in txt:
-                open(docs_tl, "w").write(txt.replace("- [ ]", "- [x]", 1))
+        tasklist = re.search(r"Read tasks from `([^`]+)`", prompt).group(1)
+        txt = open(tasklist).read()
+        if "- [ ]" in txt:
+            open(tasklist, "w").write(txt.replace("- [ ]", "- [x]", 1))
         open(os.path.join(cwd, "impl.py"), "w").write("def stub(): pass\\n")
         subprocess.run(["git", "add", "impl.py"], cwd=cwd, capture_output=True)
         print("Done.")
@@ -355,11 +299,7 @@ class TestCommitTasklist:
         stub_cli.add(role="author", output="Done.", side_effect=_make_code_change_for_docs)
         stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
         stub_cli.add(role="reviewer", output=_APPROVED_JSON)
-        stub_cli.add(
-            role="builder",
-            output="Committed.",
-            side_effect=_commit_docs_tasklist_tick,
-        )
+        stub_cli.add(role="builder", output="Implement the approved task")
 
         orch = Orchestrator(
             tasklist="docs/tasklist.md",
@@ -406,14 +346,8 @@ class TestCommitTasklist:
         Invokes the CLI entry point in a subprocess so main() performs the
         config→tasklist path remap. A Python script handles all Claude calls.
 
-        Remap is proven by repo state, not by prompt parsing.  The stub builder
-        always ticks docs/tasklist.md (the only git-tracked tasklist) but stages
-        only impl.py — the tick is left as an unstaged modification.  The commit
-        step commits only staged changes.  delegate_commit() then auto-commits the
-        tick iff self.tasklist == "docs/tasklist.md":
-          - Remap OK:   auto-commit fires → exit 0, docs ticked               ✓
-          - Remap fail: path mismatch → commit failure → exit non-zero →
-                        assertion (a) catches the regression                   ✓
+        The stub ticks the path Millstone supplied and stages only impl.py.
+        The orchestrator should include both files in the verified commit.
 
         docs/tasklist.md and .millstone/tasklist.md have distinct unchecked tasks
         so assertion (c) can verify the original default-path task is untouched.
@@ -500,10 +434,7 @@ class TestCommitTasklist:
             f"Expected docs/tasklist.md task to be completed (- [x]):\n{docs_tl}"
         )
 
-        # (c) default tasklist is completely untouched — original unchecked task
-        # must still be present and no [x] tick may appear.  If remap fails,
-        # delegate_commit() returns failure (exit non-zero, caught by assertion (a))
-        # and this file is never written by the stub, so both assertions hold.
+        # (c) The original default tasklist stays untouched.
         default_tl = (repo_dir / ".millstone" / "tasklist.md").read_text()
         assert "- [x]" not in default_tl, (
             f".millstone/tasklist.md must NOT be ticked:\n{default_tl}"
@@ -679,14 +610,10 @@ class TestCustomPromptsDir:
             "{{TASKLIST_COMPLETE_INSTRUCTIONS}}\n"
         )
 
-        stub_cli.add(role="author", output="Done.", side_effect=_make_code_change)
+        stub_cli.add(role="author", output="Done.", side_effect=_make_code_change_with_tick)
         stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
         stub_cli.add(role="reviewer", output=_APPROVED_JSON)
-        stub_cli.add(
-            role="builder",
-            output="Committed.",
-            side_effect=_commit_with_tick,
-        )
+        stub_cli.add(role="builder", output="Implement the approved task")
 
         orch = Orchestrator(
             prompts_dir=prompts_dir,
@@ -773,25 +700,25 @@ def test_tk_run_closes_only_the_selected_ticket_when_commit_succeeds(
         ["git", "commit", "-m", "Add tk tickets"], cwd=temp_repo, check=True, capture_output=True
     )
 
-    def commit_approved_work(repo: Path) -> None:
+    def inspect_ticket(_: Path) -> None:
         ticket = tickets.get_task("tk-ready")
         assert ticket is not None and ticket.status == TaskStatus.done
-        if not commit_succeeds:
-            return
-        subprocess.run(["git", "add", "-A"], cwd=repo, check=True, capture_output=True)
-        subprocess.run(
-            ["git", "commit", "-m", "Implement the tk task"],
-            cwd=repo,
-            check=True,
-            capture_output=True,
-        )
 
     stub_cli.add(role="author", output="Done.", side_effect=_make_code_change)
     stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
     stub_cli.add(role="reviewer", output=_APPROVED_JSON)
-    stub_cli.add(role="builder", output="Committed.", side_effect=commit_approved_work)
+    stub_cli.add(role="builder", output="Implement the tk task", side_effect=inspect_ticket)
 
     orch = Orchestrator(max_tasks=1)
+    if not commit_succeeds:
+        git = orch.git
+
+        def reject_commit(*args, **kwargs):
+            if args[0] == "commit":
+                raise subprocess.CalledProcessError(1, args, stderr="Commit rejected")
+            return git(*args, **kwargs)
+
+        monkeypatch.setattr(orch, "git", reject_commit)
     try:
         with stub_cli.patch(orch):
             assert orch.run() == (0 if commit_succeeds else 1)
@@ -886,11 +813,7 @@ class TestEvalOnCommit:
         stub_cli.add(role="author", output="Done.", side_effect=_write_failing_test)
         stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
         stub_cli.add(role="reviewer", output=_APPROVED_JSON)
-        stub_cli.add(
-            role="builder",
-            output="Committed.",
-            side_effect=_commit_with_tick,
-        )
+        stub_cli.add(role="builder", output="Implement the approved task")
 
         orch = Orchestrator(
             eval_on_commit=True,
@@ -923,14 +846,10 @@ class TestEvalOnCommit:
         The builder commits everything. The post-commit eval passes (no regressions)
         and the run exits 0.
         """
-        stub_cli.add(role="author", output="Done.", side_effect=_make_code_change)
+        stub_cli.add(role="author", output="Done.", side_effect=_make_code_change_with_tick)
         stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
         stub_cli.add(role="reviewer", output=_APPROVED_JSON)
-        stub_cli.add(
-            role="builder",
-            output="Committed.",
-            side_effect=_commit_with_tick,
-        )
+        stub_cli.add(role="builder", output="Implement the approved task")
 
         orch = Orchestrator(
             eval_on_commit=True,

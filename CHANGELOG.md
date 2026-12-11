@@ -6,6 +6,15 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+## [0.6.30] - 2026-12-11
+
+### Changed
+
+- Ask the commit agent to draft a message from the pinned task and approved diff. Millstone stages the reviewed content and verifies the resulting commit's parent and tree.
+- Keep unrelated files that appear after review out of the commit and fail when the expected commit is missing.
+
+Custom `commit_prompt.md` templates should now return a plain-text commit message. Millstone handles staging, committing, and the generated footer.
+
 ## [0.6.29] - 2026-12-11
 
 ### Changed
