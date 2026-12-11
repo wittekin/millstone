@@ -16,8 +16,8 @@ Usage:
     decision = parse_review_decision(agent_output)
 """
 
-import contextlib
 import json
+import re
 from dataclasses import dataclass
 from enum import Enum
 
@@ -395,118 +395,87 @@ class TaskRepairProposal:
 # =============================================================================
 
 
+def _unique_review_keys(pairs: list[tuple[str, object]]) -> dict:
+    data: dict = {}
+    for key, value in pairs:
+        if key in data:
+            raise ValueError(f"Duplicate review field: {key}")
+        data[key] = value
+    return data
+
+
+def _reject_json_constant(value: str) -> None:
+    raise ValueError(f"Invalid JSON constant: {value}")
+
+
+def parse_review_json(output: str | None) -> dict | None:
+    """Read a single JSON review object, optionally in one Markdown code block."""
+    if not output:
+        return None
+
+    payload = output.strip()
+    if not payload.startswith("{"):
+        # Some providers wrap structured responses in a Markdown block and prose.
+        # Do not select one verdict out of multiple blocks or an embedded example.
+        match = re.fullmatch(
+            r"[^{}`]*```(?:json)?[ \t]*\r?\n(.*?)\r?\n[ \t]*```[^{}`]*",
+            payload,
+            re.DOTALL | re.IGNORECASE,
+        )
+        if match is None:
+            return None
+        payload = match.group(1)
+
+    try:
+        data = json.loads(
+            payload, object_pairs_hook=_unique_review_keys, parse_constant=_reject_json_constant
+        )
+    except (ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def is_string_list(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
 def parse_review_decision(output: str) -> ReviewDecision | None:
-    """Parse review decision from agent output.
+    """Parse an explicit decision and validate any supplied review details."""
+    data = parse_review_json(output)
+    if data is None or data.get("status") not in tuple(ReviewStatus):
+        return None
+    if not isinstance(data.get("review"), str) or not isinstance(data.get("summary"), str):
+        return None
 
-    Attempts to extract JSON from the output and parse it as a ReviewDecision.
-    Falls back to regex-based parsing for compatibility with agents that don't
-    follow the schema exactly.
+    findings = data.get("findings")
+    if findings is not None and not is_string_list(findings):
+        return None
+    grouped = data.get("findings_by_severity")
+    if grouped is not None and (
+        not isinstance(grouped, dict)
+        or any(
+            severity not in tuple(FindingSeverity) or not is_string_list(items)
+            for severity, items in grouped.items()
+        )
+    ):
+        return None
+    impossible_condition = data.get("impossible_condition")
+    recommendation = data.get("tasklist_fix_recommendation")
+    if any(
+        value is not None and not isinstance(value, str)
+        for value in (impossible_condition, recommendation)
+    ):
+        return None
 
-    Args:
-        output: Raw agent output string
-
-    Returns:
-        ReviewDecision if parsed successfully, None otherwise.
-    """
-    import re
-
-    # Try to find JSON in code blocks first (more reliable for nested objects)
-    code_block_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", output, re.DOTALL)
-    if code_block_match:
-        try:
-            data = json.loads(code_block_match.group(1))
-            if "status" in data and data["status"] in (
-                "APPROVED",
-                "REQUEST_CHANGES",
-                "TASK_IMPOSSIBLE",
-            ):
-                if "review" not in data or "summary" not in data:
-                    return None
-                return ReviewDecision(
-                    status=ReviewStatus(data["status"]),
-                    review=data.get("review"),
-                    findings=data.get("findings"),
-                    findings_by_severity=data.get("findings_by_severity"),
-                    summary=data.get("summary"),
-                    impossible_condition=data.get("impossible_condition"),
-                    tasklist_fix_recommendation=data.get("tasklist_fix_recommendation"),
-                )
-        except (json.JSONDecodeError, KeyError, ValueError):
-            pass
-
-    # Try to extract JSON from output (handles nested objects with brace matching)
-    # Find all { and match to closing }
-    brace_positions = []
-    depth = 0
-    start = -1
-    for i, char in enumerate(output):
-        if char == "{":
-            if depth == 0:
-                start = i
-            depth += 1
-        elif char == "}":
-            depth -= 1
-            if depth == 0 and start >= 0:
-                brace_positions.append((start, i + 1))
-                start = -1
-
-    # Try each JSON object found
-    for start, end in brace_positions:
-        try:
-            data = json.loads(output[start:end])
-            if "status" in data and data["status"] in (
-                "APPROVED",
-                "REQUEST_CHANGES",
-                "TASK_IMPOSSIBLE",
-            ):
-                if "review" not in data or "summary" not in data:
-                    return None
-                return ReviewDecision(
-                    status=ReviewStatus(data["status"]),
-                    review=data.get("review"),
-                    findings=data.get("findings"),
-                    findings_by_severity=data.get("findings_by_severity"),
-                    summary=data.get("summary"),
-                    impossible_condition=data.get("impossible_condition"),
-                    tasklist_fix_recommendation=data.get("tasklist_fix_recommendation"),
-                )
-        except (json.JSONDecodeError, KeyError, ValueError):
-            continue
-
-    # Fallback: look for status patterns in plain text, but require review+summary
-    has_review_summary = re.search(r'"review"\s*:\s*"', output, re.IGNORECASE) and re.search(
-        r'"summary"\s*:\s*"', output, re.IGNORECASE
+    return ReviewDecision(
+        status=ReviewStatus(data["status"]),
+        review=data["review"],
+        summary=data["summary"],
+        findings=findings,
+        findings_by_severity=grouped,
+        impossible_condition=impossible_condition,
+        tasklist_fix_recommendation=recommendation,
     )
-    if re.search(r'"status"\s*:\s*"APPROVED"', output, re.IGNORECASE) and has_review_summary:
-        return ReviewDecision(status=ReviewStatus.APPROVED)
-    if re.search(r'"status"\s*:\s*"TASK_IMPOSSIBLE"', output, re.IGNORECASE) and has_review_summary:
-        impossible_match = re.search(
-            r'"impossible_condition"\s*:\s*"([^"]+)"',
-            output,
-            re.IGNORECASE,
-        )
-        recommendation_match = re.search(
-            r'"tasklist_fix_recommendation"\s*:\s*"([^"]+)"',
-            output,
-            re.IGNORECASE,
-        )
-        return ReviewDecision(
-            status=ReviewStatus.TASK_IMPOSSIBLE,
-            impossible_condition=impossible_match.group(1) if impossible_match else None,
-            tasklist_fix_recommendation=recommendation_match.group(1)
-            if recommendation_match
-            else None,
-        )
-    if re.search(r'"status"\s*:\s*"REQUEST_CHANGES"', output, re.IGNORECASE) and has_review_summary:
-        # Try to extract findings
-        findings_match = re.search(r'"findings"\s*:\s*\[(.*?)\]', output, re.DOTALL)
-        findings = None
-        if findings_match:
-            with contextlib.suppress(json.JSONDecodeError):
-                findings = json.loads(f"[{findings_match.group(1)}]")
-        return ReviewDecision(status=ReviewStatus.REQUEST_CHANGES, findings=findings)
-
-    return None
 
 
 def parse_task_repair_proposal(output: str) -> TaskRepairProposal | None:
@@ -620,77 +589,19 @@ def parse_builder_completion(output: str) -> BuilderCompletion | None:
     return None
 
 
-def parse_design_review(output: str) -> DesignReviewResult | None:
-    """Parse design review result from agent output.
-
-    Attempts to extract JSON from the output and parse it as a DesignReviewResult.
-    The JSON must contain verdict, strengths, and issues fields.
-
-    Args:
-        output: Raw agent output string
-
-    Returns:
-        DesignReviewResult if parsed successfully, None otherwise.
-    """
-    import re
-
-    if not output:
+def parse_design_review(output: str | None) -> DesignReviewResult | None:
+    """Parse a design verdict with strengths and issues."""
+    data = parse_review_json(output)
+    if data is None or data.get("verdict") not in tuple(DesignReviewVerdict):
         return None
-
-    # Try to extract JSON from output - look for a JSON block with verdict
-    # Use a more permissive pattern that can match nested arrays
-    json_match = re.search(
-        r'\{[^{}]*"verdict"\s*:\s*"(APPROVED|NEEDS_REVISION)"[^{}]*'
-        r'"strengths"\s*:\s*\[[^\]]*\][^{}]*'
-        r'"issues"\s*:\s*\[[^\]]*\][^{}]*\}',
-        output,
-        re.DOTALL,
+    if not is_string_list(data.get("strengths")) or not is_string_list(data.get("issues")):
+        return None
+    questions = data.get("questions")
+    if questions is not None and not is_string_list(questions):
+        return None
+    return DesignReviewResult(
+        verdict=DesignReviewVerdict(data["verdict"]),
+        strengths=data["strengths"],
+        issues=data["issues"],
+        questions=questions,
     )
-
-    if json_match:
-        try:
-            data = json.loads(json_match.group(0))
-            return DesignReviewResult(
-                verdict=DesignReviewVerdict(data["verdict"]),
-                strengths=data.get("strengths", []),
-                issues=data.get("issues", []),
-                questions=data.get("questions"),
-            )
-        except (json.JSONDecodeError, KeyError, ValueError):
-            pass
-
-    # Try a more flexible approach: find any JSON object with the right fields
-    # This handles cases where fields may be in different order
-    try:
-        # Look for JSON code block
-        code_block_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", output, re.DOTALL)
-        if code_block_match:
-            data = json.loads(code_block_match.group(1))
-            if "verdict" in data and "strengths" in data and "issues" in data:
-                verdict_str = data["verdict"]
-                if verdict_str in ("APPROVED", "NEEDS_REVISION"):
-                    return DesignReviewResult(
-                        verdict=DesignReviewVerdict(verdict_str),
-                        strengths=data.get("strengths", []),
-                        issues=data.get("issues", []),
-                        questions=data.get("questions"),
-                    )
-    except (json.JSONDecodeError, KeyError, ValueError):
-        pass
-
-    # Fallback: Look for verdict in plain text and construct minimal result
-    if '"verdict"' in output:
-        if '"APPROVED"' in output:
-            return DesignReviewResult(
-                verdict=DesignReviewVerdict.APPROVED,
-                strengths=[],
-                issues=[],
-            )
-        elif '"NEEDS_REVISION"' in output:
-            return DesignReviewResult(
-                verdict=DesignReviewVerdict.NEEDS_REVISION,
-                strengths=[],
-                issues=[],
-            )
-
-    return None

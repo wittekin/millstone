@@ -109,7 +109,7 @@ Analyze → Design → Plan → [Inner Loop]
 
 ## Prompts
 
-Built-in templates are in `millstone/prompts/` with `{{PLACEHOLDER}}` substitution and loaded via `load_prompt()`. A custom prompt directory can be supplied with `--prompts-dir`.
+Built-in templates are in `src/millstone/prompts/` with `{{PLACEHOLDER}}` substitution and loaded via `load_prompt()`. A custom prompt directory can be supplied with `--prompts-dir`.
 
 | Prompt | Purpose |
 |--------|---------|
@@ -246,3 +246,9 @@ Post-release verification:
 - Confirm `Release` workflow succeeded.
 - Confirm GitHub Release exists with wheel/sdist artifacts attached.
 - Confirm package is visible on PyPI.
+
+For automated local preparation, `millstone --prepare-release` requires a clean
+`CHANGELOG.md` and preserves its existing entries. If `pyproject.toml` declares a
+static project version, commit that version before preparing the release. The
+command commits only the validated changelog update and creates a local tag on
+that commit. It exits with an error if the tag cannot be created.

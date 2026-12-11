@@ -16,6 +16,7 @@ import logging
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
@@ -57,6 +58,7 @@ from millstone.config import (
     load_config,
     load_policy,
     load_project_config,
+    tomllib,
 )
 from millstone.loops.engine import ArtifactReviewLoop, LoopResult
 from millstone.loops.inner import InnerLoopManager
@@ -69,6 +71,7 @@ from millstone.policy.schemas import (
     ReviewStatus,
     parse_design_review,
     parse_review_decision,
+    parse_review_json,
     parse_task_repair_proposal,
 )
 from millstone.runtime.context import ContextManager
@@ -78,6 +81,7 @@ from millstone.runtime.decision_gate import (
     DecisionGateHalt,
 )
 from millstone.runtime.profile import ProfileRegistry
+from millstone.runtime.release import prepare_changelog
 from millstone.utils import (
     cli_error_guidance,
     extract_claude_result,
@@ -87,6 +91,7 @@ from millstone.utils import (
     is_whitespace_or_comment_only_change,
     progress,
     read_project_text,
+    replace_project_bytes,
     summarize_diff,
     summarize_output,
 )
@@ -1794,6 +1799,7 @@ class Orchestrator:
         model: str | None = None,
         role: str = "default",
         output_schema: str | None = None,
+        cwd: Path | None = None,
     ) -> str:
         """Run an agent with a prompt and return its output."""
         self._last_agent_session_id = None
@@ -1831,6 +1837,8 @@ class Orchestrator:
                 kwargs["workspace_write"] = True
 
             if cli_name == "claude":
+                if cwd is not None:
+                    kwargs["cwd"] = cwd
                 # Use the mockable run_claude_result method
                 result = self.run_claude_result(
                     p,
@@ -1843,7 +1851,7 @@ class Orchestrator:
                 result = provider.run(
                     p,
                     model=model,
-                    cwd=str(self.repo_dir),
+                    cwd=str(cwd or self.repo_dir),
                     output_schema=output_schema,
                     schema_work_dir=str(self.work_dir) if output_schema else None,
                     **kwargs,
@@ -1856,15 +1864,20 @@ class Orchestrator:
                 returncode=str(result.returncode),
                 stderr=result.stderr if result.stderr and result.stderr != result.output else None,
             )
-            if result.error_message:
+            error_message = result.error_message
+            if (
+                not error_message
+                and result.returncode
+                and canonical_role in {"reviewer", "release_eng"}
+            ):
+                error_message = result.stderr.strip() or f"CLI exited with code {result.returncode}"
+            if error_message:
                 self._last_agent_session_id = None
-                self.log("cli_error", cli=cli_name, error=result.error_message)
-                suggestion = cli_error_guidance(result.returncode, result.error_message)
+                self.log("cli_error", cli=cli_name, error=error_message)
+                suggestion = cli_error_guidance(result.returncode, error_message)
                 if suggestion:
                     progress(f"  Suggestion: {suggestion}")
-                raise AgentExecutionError(
-                    f"{provider.name} ({canonical_role}): {result.error_message}"
-                )
+                raise AgentExecutionError(f"{provider.name} ({canonical_role}): {error_message}")
             return result
 
         result = execute_run(prompt, resume)
@@ -1952,6 +1965,7 @@ class Orchestrator:
         model: str | None = None,
         output_schema: str | None = None,
         schema_work_dir: str | None = None,
+        cwd: Path | None = None,
     ) -> CLIResult:
         """Run Claude CLI agent and return full result object.
 
@@ -1971,7 +1985,7 @@ class Orchestrator:
                 prompt,
                 resume=resume,
                 model=model,
-                cwd=str(self.repo_dir),
+                cwd=str(cwd or self.repo_dir),
                 output_schema=output_schema,
                 schema_work_dir=schema_work_dir,
             )
@@ -1982,7 +1996,7 @@ class Orchestrator:
 
         # Test/Mock path: Call the patched method which returns a string
         # Construct kwargs to avoid passing None values to fragile mocks
-        kwargs = {}
+        kwargs: dict[str, Any] = {}
         if resume is not None:
             kwargs["resume"] = resume
         if model is not None:
@@ -1991,6 +2005,8 @@ class Orchestrator:
             kwargs["output_schema"] = output_schema
         if schema_work_dir is not None:
             kwargs["schema_work_dir"] = schema_work_dir
+        if cwd is not None:
+            kwargs["cwd"] = cwd
 
         output = self.run_claude(prompt, **kwargs)
 
@@ -2014,6 +2030,7 @@ class Orchestrator:
         model: str | None = None,
         output_schema: str | None = None,
         schema_work_dir: str | None = None,
+        cwd: Path | None = None,
     ) -> str:
         """Run Claude CLI agent and return output string.
 
@@ -2029,7 +2046,7 @@ class Orchestrator:
             prompt,
             resume=resume,
             model=model,
-            cwd=str(self.repo_dir),
+            cwd=str(cwd or self.repo_dir),
             output_schema=output_schema,
             schema_work_dir=schema_work_dir,
         )
@@ -3132,16 +3149,13 @@ class Orchestrator:
 
         output = self.run_agent(prompt, role="reviewer")
 
-        # Robust extraction using regex
-        approved = False
-        try:
-            match = re.search(r"\{[\s\S]*?\}", output)
-            if match:
-                data = json.loads(match.group(0))
-                approved = data.get("verdict") == "APPROVED"
-        except (json.JSONDecodeError, AttributeError):
-            # Fallback to simple check if JSON fails
-            approved = '"verdict": "APPROVED"' in output or '"verdict":"APPROVED"' in output
+        data = parse_review_json(output)
+        approved = (
+            data is not None
+            and data.get("verdict") == "APPROVED"
+            and isinstance(data.get("reason"), str)
+            and bool(data["reason"].strip())
+        )
 
         return {"approved": approved, "output": output}
 
@@ -3149,49 +3163,158 @@ class Orchestrator:
         """Prepare a new release based on completed tasks."""
         progress("Preparing release...")
         changelog_path = self.repo_dir / "CHANGELOG.md"
-        changelog_content = changelog_path.read_text() if changelog_path.exists() else ""
+        changelog_content = ""
+        release_commit = None
+        try:
+            base = self.git("rev-parse", "HEAD", check=True).strip()
+            if (
+                changelog_path.is_symlink()
+                or self.git(
+                    "status",
+                    "--porcelain",
+                    "--untracked-files=all",
+                    "--",
+                    "CHANGELOG.md",
+                    check=True,
+                ).strip()
+            ):
+                raise ValueError(
+                    "Commit or move existing CHANGELOG.md changes before preparing a release."
+                )
+            original_bytes = changelog_path.read_bytes() if changelog_path.exists() else None
+            original = original_bytes.decode("utf-8") if original_bytes is not None else ""
 
+            project_version = None
+            if (
+                tomllib is not None
+                and self.git(
+                    "ls-tree", "--name-only", base, "--", "pyproject.toml", check=True
+                ).strip()
+            ):
+                project_toml = self.git("show", f"{base}:pyproject.toml", check=True)
+                project_version = tomllib.loads(project_toml).get("project", {}).get("version")
+
+            prompt = self._get_release_prompt(original)
+            if project_version is not None:
+                prompt += f"\n\nCommitted project version for this release: {project_version}\n"
+            if self.dry_run:
+                progress(prompt)
+                return {"tag": None, "changelog_update": "", "dry_run": True}
+
+            # The release prompt permits file edits. Give it a disposable copy,
+            # then apply only the validated proposal to the real checkout.
+            with tempfile.TemporaryDirectory(prefix="millstone-release-") as directory:
+                proposal_dir = Path(directory)
+                subprocess.run(
+                    ["git", "init", "--quiet"], cwd=proposal_dir, capture_output=True, check=True
+                )
+                if original_bytes is not None:
+                    (proposal_dir / "CHANGELOG.md").write_bytes(original_bytes)
+                output = self.run_agent(prompt, role="release_eng", cwd=proposal_dir)
+
+            version, updated = prepare_changelog(original, output)
+            tag_name = f"v{version}"
+            if self.git("tag", "--list", tag_name, check=True).strip():
+                raise ValueError(f"Tag {tag_name} already exists.")
+            if project_version is not None and project_version != version:
+                raise ValueError(
+                    f"Proposed version {version} does not match the committed "
+                    f"pyproject.toml version {project_version}."
+                )
+
+            current = changelog_path.read_bytes() if changelog_path.exists() else None
+            if (
+                changelog_path.is_symlink()
+                or current != original_bytes
+                or self.git("rev-parse", "HEAD", check=True).strip() != base
+                or self.git(
+                    "status",
+                    "--porcelain",
+                    "--untracked-files=all",
+                    "--",
+                    "CHANGELOG.md",
+                    check=True,
+                ).strip()
+            ):
+                raise ValueError(
+                    "HEAD or CHANGELOG.md changed while the release was being prepared."
+                )
+
+            self._commit_release_changelog(changelog_path, original_bytes, updated, version, base)
+            release_commit = self.git("rev-parse", "HEAD", check=True).strip()
+            changelog_content = updated
+            if (
+                self.git("rev-parse", f"{release_commit}^", check=True).strip() != base
+                or self.git("diff", "--name-only", base, release_commit, check=True).splitlines()
+                != ["CHANGELOG.md"]
+                or self.git("show", f"{release_commit}:CHANGELOG.md", check=True)
+                != updated.replace("\r\n", "\n")
+            ):
+                raise ValueError("The release commit differs from the validated changelog update.")
+
+            progress(f"Creating git tag {tag_name}...")
+            self.git("tag", "-a", tag_name, "-m", f"Release {version}", release_commit, check=True)
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            if isinstance(error, subprocess.CalledProcessError) and error.stderr:
+                detail = (
+                    error.stderr.decode(errors="replace")
+                    if isinstance(error.stderr, bytes)
+                    else error.stderr
+                )
+                message = detail.strip()
+            else:
+                message = str(error)
+            if release_commit:
+                message += f" Release commit {release_commit} was created without a tag."
+            return {"changelog_update": changelog_content, "tag": None, "error": message}
+
+        return {"changelog_update": changelog_content, "tag": tag_name}
+
+    def _commit_release_changelog(
+        self, path: Path, original: bytes | None, updated: str, version: str, base: str
+    ) -> None:
+        """Commit just the validated changelog and restore it if the commit fails."""
+        content = updated.encode("utf-8")
+        replace_project_bytes(path, content)
+        added_to_index = False
+        try:
+            if original is None:
+                self.git("add", "--intent-to-add", "--", path.name, check=True)
+                added_to_index = True
+            self.git("commit", "--only", "-m", f"Release {version}", "--", path.name, check=True)
+        except subprocess.CalledProcessError:
+            if (
+                self.git("rev-parse", "HEAD", check=True).strip() == base
+                and path.exists()
+                and path.read_bytes() == content
+            ):
+                if original is None:
+                    if added_to_index:
+                        self.git("reset", "-q", "--", path.name, check=True)
+                    path.unlink()
+                else:
+                    replace_project_bytes(path, original)
+            raise
+
+    def _get_release_prompt(self, changelog_content: str) -> str:
         prompt = self.load_prompt("release_prompt.md")
-        # Build completed-tasks string from the actual tasklist or git log fallback.
         tasklist_path = self.repo_dir / self.tasklist
         if tasklist_path.exists():
             content = read_project_text(tasklist_path)
             completed_lines = [
                 line for line in content.splitlines() if line.strip().startswith("- [x]")
             ]
-            completed_tasks_str = "\n".join(completed_lines) or "(no completed tasks)"
+            completed_tasks = "\n".join(completed_lines) or "(no completed tasks)"
         else:
             # MCP provider or missing file: use git log since last tag.
-            try:
-                last_tag = self.git("describe", "--tags", "--abbrev=0").strip()
-                ref = last_tag if last_tag else "HEAD~20"
-                log_output = self.git("log", "--oneline", f"{ref}..HEAD")
-                completed_tasks_str = log_output.strip() or "(no recent commits)"
-            except Exception:
-                completed_tasks_str = "(could not determine completed tasks)"
-        prompt = prompt.replace("{{COMPLETED_TASKS}}", completed_tasks_str)
-        prompt = prompt.replace("{{CHANGELOG_CONTENT}}", changelog_content)
-
-        output = self.run_agent(prompt, role="release_eng")
-
-        # 1. Update Changelog File
-        changelog_path.parent.mkdir(parents=True, exist_ok=True)
-        changelog_path.write_text(output)
-
-        # 2. Extract Version and Tag
-        version_match = re.search(r"\[(\d+\.\d+\.\d+)\]", output)
-        tag_name = None
-        if version_match:
-            version = version_match.group(1)
-            tag_name = f"v{version}"
-            progress(f"Creating git tag {tag_name}...")
-            try:
-                self.git("tag", "-a", tag_name, "-m", f"Release {version}", check=True)
-            except Exception as e:
-                progress(f"Warning: Failed to create tag {tag_name}: {e}")
-                tag_name = None
-
-        return {"changelog_update": output, "tag": tag_name}
+            last_tag = self.git("describe", "--tags", "--abbrev=0").strip()
+            log_range = [f"{last_tag}..HEAD"] if last_tag else ["-n", "20", "HEAD"]
+            completed_tasks = (
+                self.git("log", "--oneline", *log_range).strip() or "(no recent commits)"
+            )
+        return prompt.replace("{{COMPLETED_TASKS}}", completed_tasks).replace(
+            "{{CHANGELOG_CONTENT}}", changelog_content
+        )
 
     def run_sre_diagnose(self) -> dict:
         """Diagnose and mitigate an incident based on alerts."""
@@ -5726,7 +5849,7 @@ Remote backlog scoping (Jira / Linear / GitHub):
     parser.add_argument(
         "--prepare-release",
         action="store_true",
-        help="Automatically prepare a new release based on completed tasks. Updates changelog and creates a git tag.",
+        help="Validate and commit a generated changelog entry, then tag the release commit.",
     )
     parser.add_argument(
         "--sre",
@@ -6512,9 +6635,13 @@ Remote backlog scoping (Jira / Linear / GitHub):
         # Handle --prepare-release
         if args.prepare_release:
             result = orchestrator.run_prepare_release()
-            print("Release prepared successfully.")
-            if result.get("tag"):
-                print(f"Created git tag: {result['tag']}")
+            if result.get("dry_run"):
+                sys.exit(0)
+            if not result.get("tag"):
+                error = result.get("error", "Release preparation did not create a tag.")
+                print(f"Error: {error}", file=sys.stderr)
+                sys.exit(1)
+            print(f"Created git tag: {result['tag']}")
             sys.exit(0)
 
         # Handle --sre

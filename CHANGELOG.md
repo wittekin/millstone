@@ -6,6 +6,14 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+## [0.6.26] - 2026-12-11
+
+### Fixed
+
+- Require an explicit structured reviewer verdict before approving changes or advancing a planning stage. Reject malformed, ambiguous, or failed reviewer responses.
+- Preserve pending tasks, their metadata, and their section and group assignments during tasklist compaction. Restore the original file if the rewrite fails validation or is interrupted.
+- Validate release proposals before updating the changelog. Preserve release history, create the local tag on the commit containing the validated update, and report commit and tag failures.
+
 ## [0.6.25] - 2026-12-10
 
 ### Fixed
