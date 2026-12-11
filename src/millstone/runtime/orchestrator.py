@@ -4066,7 +4066,11 @@ class Orchestrator:
         prompt = self.get_task_prompt() if self.task else self.get_tasklist_prompt()
         return (
             f"{prompt}\n\n## Review Feedback\n\n"
-            f"Revise the candidate for the pinned task using this feedback.\n\n{feedback}"
+            "This feedback describes an earlier candidate. Before editing, check each finding "
+            "against the current checkout. Fix findings that still apply to the pinned task and "
+            "preserve intervening changes. Check the final patch against the current base. If a "
+            "finding is already resolved or its suggested fix conflicts with the current base, "
+            f"report what you observed.\n\n{feedback}"
         )
 
     def _task_impossible_feedback(self, decision: ReviewDecision) -> str:

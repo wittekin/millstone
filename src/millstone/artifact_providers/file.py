@@ -681,7 +681,7 @@ class FileTasklistProvider(TasklistProviderBase):
                 "`- [ ]` pending, `- [x]` marked complete. Use the task ID or exact task text to locate a record."
             ),
             "TASKLIST_COMPLETE_INSTRUCTIONS": (
-                f"Mark exactly this one task complete in `{self.path}` and stop. "
+                f"Mark exactly this one task complete in `{self.path}`. "
                 "Normally, change its `- [ ]` to `- [x]`. "
                 "If the file has a `Completed` summary section instead of listing older "
                 "finished tasks individually, you may instead remove the selected task from "
