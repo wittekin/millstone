@@ -8,6 +8,8 @@ backward compatibility.
 
 import json
 import re
+import shutil
+import tempfile
 from pathlib import Path
 
 
@@ -17,6 +19,22 @@ def read_project_text(path: Path) -> str:
         return path.read_text(encoding="utf-8-sig")
     except UnicodeDecodeError:
         return path.read_text(encoding="locale")
+
+
+def replace_project_bytes(path: Path, content: bytes) -> None:
+    """Replace a project file only after writing all of its new contents."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temporary:
+            temporary_path = Path(temporary.name)
+            temporary.write(content)
+        if path.exists():
+            shutil.copymode(path, temporary_path)
+        temporary_path.replace(path)
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
 
 
 def format_elapsed(seconds: float) -> str:

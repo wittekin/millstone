@@ -39,8 +39,7 @@ _APPROVED_JSON = (
 )
 _SANITY_OK_JSON = '{"status": "OK", "reason": ""}'
 _PLAN_REVIEW_APPROVED = '{"verdict": "APPROVED", "feedback": [], "score": 9}'
-# Design review uses keyword-based fallback: any output containing "APPROVED" passes.
-_DESIGN_REVIEW_APPROVED = "APPROVED"
+_DESIGN_REVIEW_APPROVED = '{"verdict": "APPROVED", "strengths": [], "issues": [], "questions": []}'
 
 
 # ---------------------------------------------------------------------------

@@ -567,6 +567,20 @@ class TestSchemasParsing:
         result = parse_review_decision(output)
         assert result is None
 
+    @pytest.mark.parametrize(
+        "output",
+        [
+            '{"status": "APPROVED", "review": "Looks good", "summary": "Clean",}',
+            '{"status": "REQUEST_CHANGES", "status": "APPROVED", "review": "Fix", "summary": "Bug"}',
+            '{"status": "APPROVED", "review": [], "summary": "Clean"}',
+            '{"example": {"status": "APPROVED", "review": "Looks good", "summary": "Clean"}}',
+        ],
+    )
+    def test_parse_review_decision_rejects_invalid_approvals(self, output):
+        from millstone.policy.schemas import parse_review_decision
+
+        assert parse_review_decision(output) is None
+
     def test_parse_review_decision_with_findings_by_severity(self):
         """Parses findings_by_severity from JSON."""
         from millstone.policy.schemas import ReviewStatus, parse_review_decision
@@ -741,25 +755,18 @@ That's my assessment."""
         assert result.verdict == DesignReviewVerdict.APPROVED
         assert result.strengths == ["well designed"]
 
-    def test_parse_design_review_fallback_approved(self):
-        """Falls back to minimal result when only verdict keyword found."""
-        from millstone.policy.schemas import DesignReviewVerdict, parse_design_review
+    @pytest.mark.parametrize(
+        "output",
+        [
+            'I cannot return "verdict": "APPROVED" for this design.',
+            'After review, "verdict": "NEEDS_REVISION" due to missing details.',
+            '{"verdict": "APPROVED", "strengths": [], "issues": "Fix this"}',
+        ],
+    )
+    def test_parse_design_review_requires_a_valid_object(self, output):
+        from millstone.policy.schemas import parse_design_review
 
-        output = 'The design looks good. "verdict": "APPROVED" is my conclusion.'
-        result = parse_design_review(output)
-        assert result is not None
-        assert result.verdict == DesignReviewVerdict.APPROVED
-        assert result.strengths == []
-        assert result.issues == []
-
-    def test_parse_design_review_fallback_needs_revision(self):
-        """Falls back to minimal result for NEEDS_REVISION keyword."""
-        from millstone.policy.schemas import DesignReviewVerdict, parse_design_review
-
-        output = 'After review, "verdict": "NEEDS_REVISION" due to missing details.'
-        result = parse_design_review(output)
-        assert result is not None
-        assert result.verdict == DesignReviewVerdict.NEEDS_REVISION
+        assert parse_design_review(output) is None
 
     def test_parse_design_review_returns_none_for_empty(self):
         """Returns None for empty input."""

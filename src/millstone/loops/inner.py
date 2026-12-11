@@ -483,15 +483,14 @@ class InnerLoopManager:
     def is_approved(self, review_output: str) -> tuple[bool, ReviewDecision | None]:
         """Check if review indicates approval.
 
-        Uses structured output parsing from schemas module with fallback to
-        regex patterns for compatibility with agents that don't follow schema.
+        Require a structured decision before approving changes.
 
         Args:
             review_output: Raw output from the reviewer agent.
 
         Returns:
             Tuple of (is_approved, parsed_decision).
-            parsed_decision may be None if parsing failed but fallback matched.
+            parsed_decision is None if parsing failed.
         """
         # Try structured parsing first
         decision = parse_review_decision(review_output)

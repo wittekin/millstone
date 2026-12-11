@@ -527,7 +527,7 @@ _APPROVED_JSON = (
 )
 _SANITY_OK_JSON = '{"status": "OK", "reason": ""}'
 _PLAN_REVIEW_APPROVED = '{"verdict": "APPROVED", "feedback": [], "score": 9}'
-_DESIGN_REVIEW_APPROVED = "APPROVED"
+_DESIGN_REVIEW_APPROVED = '{"verdict": "APPROVED", "strengths": [], "issues": [], "questions": []}'
 
 _DESIGN_STUB_ID = "add-caching"
 _DESIGN_STUB_OPP_ID = "add-caching"

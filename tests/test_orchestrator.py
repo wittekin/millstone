@@ -7,11 +7,13 @@ import io
 import json
 import logging
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from millstone.agent_providers import AgentExecutionError, CLIResult
 from millstone.artifacts.models import DesignStatus
 from millstone.loops.engine import LoopResult
 from millstone.loops.registry.loops import DEV_REVIEW_LOOP
@@ -4177,6 +4179,51 @@ Some extra content that makes it longer
             assert result is False
             # Original should be restored
             assert tasklist_path.read_text() == original_content
+        finally:
+            orch.cleanup()
+
+    @pytest.mark.parametrize("change", ["metadata", "phase", "group", "deleted", "interrupted"])
+    def test_run_compaction_restores_pending_task_details(self, temp_repo, change):
+        tasklist = temp_repo / ".millstone" / "tasklist.md"
+        pending = (
+            "## Group: API\n\n## Phase two\n\n"
+            "- [ ] Pending\n"
+            "  - Tests: run suite\n"
+            "  - Risk: high\n"
+            "\n"
+            "  - Criteria: preserve behavior\n"
+        )
+        original = "# Tasks\n\n- [x] " + "Verbose completed work. " * 20 + "\n\n" + pending
+        original_bytes = original.replace("\n", "\r\n").encode("utf-8")
+        tasklist.write_bytes(original_bytes)
+        compacted = "# Tasks\n\n- [x] Done\n\n" + pending
+        edits = {
+            "metadata": ("  - Criteria: preserve behavior\n", ""),
+            "phase": ("## Phase two", "## Phase three"),
+            "group": ("## Group: API", "## Group: CLI"),
+        }
+
+        def compact(_prompt, **_kwargs):
+            if change == "deleted":
+                tasklist.unlink()
+            elif change == "interrupted":
+                tasklist.write_bytes(b"Partial tasklist")
+                raise KeyboardInterrupt
+            else:
+                old, new = edits[change]
+                tasklist.write_text(compacted.replace(old, new), encoding="utf-8")
+            return "Compacted"
+
+        orch = Orchestrator(compact_threshold=1)
+        try:
+            with patch.object(orch, "run_agent", side_effect=compact):
+                if change == "interrupted":
+                    with pytest.raises(KeyboardInterrupt):
+                        orch.run_compaction()
+                else:
+                    assert orch.run_compaction() is False
+            assert tasklist.read_bytes() == original_bytes
+            assert orch.verify_compaction(original, compacted, ["Pending"]) == (True, "")
         finally:
             orch.cleanup()
 
@@ -9104,7 +9151,7 @@ class TestDesignInfrastructure:
                         design_file.write_text("# Design: Test Opportunity\n")
                         return "Design complete"
                     # Reviewer call: return APPROVED
-                    return '{"verdict": "APPROVED"}'
+                    return '{"verdict": "APPROVED", "strengths": [], "issues": [], "questions": []}'
 
                 mock_claude.side_effect = side_effect
 
@@ -9197,7 +9244,7 @@ class TestDesignInfrastructure:
                             "Body\n"
                         )
                         return "Done"
-                    return '{"verdict": "APPROVED"}'
+                    return '{"verdict": "APPROVED", "strengths": [], "issues": [], "questions": []}'
 
                 mock_claude.side_effect = side_effect
 
@@ -9261,7 +9308,7 @@ class TestDesignInfrastructure:
                             "Body\n"
                         )
                         return "Done"
-                    return '{"verdict": "APPROVED"}'
+                    return '{"verdict": "APPROVED", "strengths": [], "issues": [], "questions": []}'
 
                 mock_claude.side_effect = side_effect
 
@@ -9326,7 +9373,7 @@ class TestDesignInfrastructure:
                             "Body\n"
                         )
                         return "Done"
-                    return '{"verdict": "APPROVED"}'
+                    return '{"verdict": "APPROVED", "strengths": [], "issues": [], "questions": []}'
 
                 mock_claude.side_effect = side_effect
 
@@ -9394,7 +9441,7 @@ class TestDesignInfrastructure:
                             "Body\n"
                         )
                         return "Done"
-                    return '{"verdict": "APPROVED"}'
+                    return '{"verdict": "APPROVED", "strengths": [], "issues": [], "questions": []}'
 
                 mock_claude.side_effect = side_effect
 
@@ -9445,7 +9492,7 @@ class TestDesignInfrastructure:
                         "Body\n"
                     )
                     return "Done"
-                return '{"verdict": "APPROVED"}'
+                return '{"verdict": "APPROVED", "strengths": [], "issues": [], "questions": []}'
 
             with patch.object(orch, "run_claude", side_effect=create_new_file_and_return):
                 result = orch.run_design("Add new feature")
@@ -9601,7 +9648,7 @@ class TestReviewDesign:
 
             with patch.object(orch, "run_claude") as mock_claude:
                 mock_claude.return_value = (
-                    "## Design Review\n\n**Verdict**: APPROVED\n\n### Strengths\n- Good design"
+                    '{"verdict": "APPROVED", "strengths": ["Good design"], "issues": []}'
                 )
 
                 result = orch.review_design(str(design_file))
@@ -9660,7 +9707,7 @@ class TestReviewDesign:
             design_file.write_text("# Design: Test\n")
 
             with patch.object(orch, "run_claude") as mock_claude:
-                mock_claude.return_value = "**Verdict**: APPROVED"
+                mock_claude.return_value = '{"verdict": "APPROVED", "strengths": [], "issues": []}'
 
                 # Use relative path
                 result = orch.review_design("designs/test.md")
@@ -9683,7 +9730,7 @@ class TestReviewDesign:
             design_file.write_text("# Design: Test\n")
 
             with patch.object(orch, "run_claude") as mock_claude:
-                mock_claude.return_value = "**Verdict**: APPROVED"
+                mock_claude.return_value = '{"verdict": "APPROVED", "strengths": [], "issues": []}'
 
                 orch.review_design(str(design_file))
 
@@ -9719,7 +9766,7 @@ class TestReviewDesign:
             design_file.write_text("# Design: Test\n")
 
             with patch.object(orch, "run_claude") as mock_claude:
-                mock_claude.return_value = "**Verdict**: APPROVED"
+                mock_claude.return_value = '{"verdict": "APPROVED", "strengths": [], "issues": []}'
 
                 orch.review_design(str(design_file))
 
@@ -9861,7 +9908,7 @@ class TestReviewDesign:
             # Should log retry attempt before extraction failure
             assert "design_review_retry" in log_content
             assert "design_review_extraction_failed" in log_content
-            assert "no_verdict_keywords" in log_content
+            assert "invalid_verdict" in log_content
             # Should include full response for debugging
             assert "The design looks okay" in log_content
             # Should default to NEEDS_REVISION on extraction failure
@@ -17578,6 +17625,22 @@ class TestProgressEstimation:
 class TestAutonomousOrgHooks:
     """Tests for the new autonomous organization hooks (SRE, Release, QE)."""
 
+    @pytest.mark.parametrize(
+        "output",
+        [
+            '{"verdict": "APPROVED", "reason": "Looks good",}',
+            '{"verdict": "APPROVED"}',
+            '{"verdict": "REJECTED", "verdict": "APPROVED", "reason": "Blocking issue"}',
+        ],
+    )
+    def test_run_review_diff_rejects_invalid_approval(self, temp_repo, output):
+        orch = Orchestrator(cli="claude")
+        try:
+            with patch.object(orch, "run_agent", return_value=output):
+                assert orch.run_review_diff("diff content")["approved"] is False
+        finally:
+            orch.cleanup()
+
     def test_run_review_diff_approved(self, temp_repo):
         """run_review_diff parses APPROVED verdict correctly."""
         orch = Orchestrator(cli="claude")
@@ -17604,24 +17667,154 @@ class TestAutonomousOrgHooks:
         finally:
             orch.cleanup()
 
-    def test_run_prepare_release_updates_changelog_and_tags(self, temp_repo):
-        """run_prepare_release updates the changelog file and creates a git tag."""
+    def test_run_review_diff_rejects_approval_from_failed_agent(self, temp_repo):
         orch = Orchestrator(cli="claude")
         try:
-            # Create changelog path
+            approval = '{"verdict": "APPROVED", "reason": "Looks good"}'
+            failed = CLIResult(
+                output=approval, stdout=approval, stderr="Agent failed", returncode=1
+            )
+            with (
+                patch.object(orch, "run_claude_result", return_value=failed),
+                pytest.raises(AgentExecutionError, match="Agent failed"),
+            ):
+                orch.run_review_diff("diff content")
+        finally:
+            orch.cleanup()
+
+    @pytest.mark.parametrize("full_changelog", [False, True])
+    def test_run_prepare_release_tags_commit_with_changelog(self, temp_repo, full_changelog):
+        orch = Orchestrator(cli="claude")
+        try:
             changelog = temp_repo / "CHANGELOG.md"
-            changelog.parent.mkdir(parents=True, exist_ok=True)
+            history = "# Changelog\n\n## [1.2.2] - 2025-12-27\n\n- Older release.\n"
+            original = history.replace("\n", "\r\n").encode("utf-8")
+            changelog.write_bytes(original)
+            (temp_repo / "pyproject.toml").write_text(
+                '[project]\nversion = "1.2.3"\n', encoding="utf-8"
+            )
+            orch.git("add", "CHANGELOG.md", "pyproject.toml", check=True)
+            orch.git("commit", "-m", "Add release history", check=True)
+            base = orch.git("rev-parse", "HEAD", check=True).strip()
 
-            with patch.object(orch, "run_agent") as mock_agent:
-                mock_agent.return_value = "# Changelog\n\n## [1.2.3] - 2025-12-28\n- Feature X\n"
-                with patch.object(orch, "git") as mock_git:
-                    result = orch.run_prepare_release()
+            # Preparation must not sweep up unrelated staged changes.
+            (temp_repo / "README.md").write_text("Unrelated change\n", encoding="utf-8")
+            orch.git("add", "README.md", check=True)
+            entry = "## [1.2.3] - 2025-12-28\n\n- Feature X.\n"
+            expected = "# Changelog\n\n" + entry + "\n" + history.split("\n\n", 1)[1]
 
-                    assert result["tag"] == "v1.2.3"
-                    assert changelog.read_text() == mock_agent.return_value
-                    mock_git.assert_called_with(
-                        "tag", "-a", "v1.2.3", "-m", "Release 1.2.3", check=True
-                    )
+            def propose(prompt, *, role, cwd):
+                assert role == "release_eng"
+                assert "Committed project version for this release: 1.2.3" in prompt
+                assert cwd != temp_repo
+                scratch = cwd / "CHANGELOG.md"
+                assert scratch.read_bytes() == original
+                scratch.write_text("Discarded scratch edit", encoding="utf-8")
+                assert changelog.read_bytes() == original
+                return expected if full_changelog else entry
+
+            with patch.object(orch, "run_agent", side_effect=propose):
+                result = orch.run_prepare_release()
+
+            assert result["tag"] == "v1.2.3", result
+            tag_commit = orch.git("rev-parse", "v1.2.3^{}", check=True).strip()
+            assert tag_commit == orch.git("rev-parse", "HEAD", check=True).strip()
+            assert orch.git("rev-parse", f"{tag_commit}^", check=True).strip() == base
+            committed = orch.git("show", f"{tag_commit}:CHANGELOG.md", check=True)
+            assert committed == expected
+            assert changelog.read_text(encoding="utf-8") == committed
+            assert orch.git("diff", "--cached", "--name-only", check=True).splitlines() == [
+                "README.md"
+            ]
+        finally:
+            orch.cleanup()
+
+    def test_prepare_release_exits_nonzero_when_tag_creation_fails(
+        self, temp_repo, monkeypatch, capsys
+    ):
+        from millstone.runtime.orchestrator import main
+
+        git = Orchestrator.git
+
+        def fail_tag(orch, *args, **kwargs):
+            if args[:2] == ("tag", "-a"):
+                raise subprocess.CalledProcessError(1, args, stderr="Tag creation failed")
+            return git(orch, *args, **kwargs)
+
+        monkeypatch.setattr(Orchestrator, "git", fail_tag)
+        monkeypatch.setattr(sys, "argv", ["millstone", "--prepare-release"])
+        with (
+            patch.object(Orchestrator, "run_agent", return_value="## [1.2.3]\n\n- New work.\n"),
+            pytest.raises(SystemExit) as failure,
+        ):
+            main()
+
+        assert failure.value.code == 1
+        assert "Tag creation failed" in capsys.readouterr().err
+        assert subprocess.check_output(["git", "tag", "--list"], cwd=temp_repo) == b""
+        changelog = subprocess.check_output(["git", "show", "HEAD:CHANGELOG.md"], cwd=temp_repo)
+        assert b"## [1.2.3]" in changelog
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            "Could not determine a version. See the existing release [1.2.2].",
+            "# Changelog\n\n## [1.2.3]\n\n- New work.\n",
+            "## [1.2.2]\n\n- Existing version.\n",
+            "## [1.2.4]\n\n- Does not match committed package version.\n",
+        ],
+    )
+    def test_run_prepare_release_rejects_invalid_changelog(self, temp_repo, response):
+        orch = Orchestrator(cli="claude")
+        try:
+            changelog = temp_repo / "CHANGELOG.md"
+            original = b"# Changelog\r\n\r\n## [1.2.2]\r\n\r\n- Older release.\r\n"
+            changelog.write_bytes(original)
+            (temp_repo / "pyproject.toml").write_text(
+                '[project]\nversion = "1.2.3"\n', encoding="utf-8"
+            )
+            orch.git("add", "CHANGELOG.md", "pyproject.toml", check=True)
+            orch.git("commit", "-m", "Add release history", check=True)
+            base = orch.git("rev-parse", "HEAD", check=True)
+
+            with patch.object(orch, "run_agent", return_value=response):
+                result = orch.run_prepare_release()
+
+            assert result["tag"] is None
+            assert result["error"]
+            assert changelog.read_bytes() == original
+            assert orch.git("rev-parse", "HEAD", check=True) == base
+            assert orch.git("tag", "--list", check=True) == ""
+        finally:
+            orch.cleanup()
+
+    def test_run_prepare_release_restores_changelog_when_commit_fails(self, temp_repo):
+        orch = Orchestrator(cli="claude")
+        try:
+            changelog = temp_repo / "CHANGELOG.md"
+            original = b"# Changelog\r\n\r\n## [1.2.2]\r\n\r\n- Older release.\r\n"
+            changelog.write_bytes(original)
+            orch.git("add", "CHANGELOG.md", check=True)
+            orch.git("commit", "-m", "Add release history", check=True)
+            real_git = orch.git
+            base = real_git("rev-parse", "HEAD", check=True)
+
+            def git(*args, **kwargs):
+                if args[:2] == ("commit", "--only"):
+                    raise subprocess.CalledProcessError(1, args, stderr="Release commit rejected")
+                return real_git(*args, **kwargs)
+
+            with (
+                patch.object(orch, "git", side_effect=git),
+                patch.object(orch, "run_agent", return_value="## [1.2.3]\n\n- New work.\n"),
+            ):
+                result = orch.run_prepare_release()
+
+            assert result["tag"] is None
+            assert result["error"] == "Release commit rejected"
+            assert changelog.read_bytes() == original
+            assert real_git("rev-parse", "HEAD", check=True) == base
+            assert real_git("tag", "--list", check=True) == ""
         finally:
             orch.cleanup()
 

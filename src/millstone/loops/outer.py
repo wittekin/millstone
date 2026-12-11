@@ -38,7 +38,12 @@ from millstone.policy.reference_integrity import (
     ReferenceIntegrityChecker,
     ReferenceIntegrityError,
 )
-from millstone.policy.schemas import DesignReviewResult, parse_design_review
+from millstone.policy.schemas import (
+    DesignReviewResult,
+    is_string_list,
+    parse_design_review,
+    parse_review_json,
+)
 from millstone.prompts.utils import apply_provider_placeholders
 from millstone.utils import progress, read_project_text
 
@@ -748,16 +753,16 @@ class OuterLoopManager:
         Returns a dict with at minimum ``verdict`` and ``feedback`` keys.
         If the output cannot be parsed, returns a NEEDS_REVISION verdict.
         """
-        json_match = re.search(r"```json\s*(.*?)\s*```", output, re.DOTALL)
-        if json_match:
-            try:
-                return json.loads(json_match.group(1))
-            except json.JSONDecodeError:
-                pass
-        try:
-            return json.loads(output)
-        except json.JSONDecodeError:
-            pass
+        result = parse_review_json(output)
+        if (
+            result is not None
+            and result.get("verdict") in ("APPROVED", "NEEDS_REVISION")
+            and isinstance(result.get("feedback", ""), str)
+            and is_string_list(result.get("strengths", []))
+            and is_string_list(result.get("issues", []))
+            and type(result.get("score", 0)) in (int, float)
+        ):
+            return result
         return {
             "verdict": "NEEDS_REVISION",
             "score": 0,
@@ -1584,18 +1589,11 @@ When addressing similar areas, try a different approach than what caused the reg
                 response=output,
             )
 
-        # Try to validate response against schema
-        schema_valid = True
-        if is_empty_response_callback:
-            schema_valid = not is_empty_response_callback(output, "design_review")
+        parse_review = parse_design_review_callback or parse_design_review
+        parsed = parse_review(output)
 
-        # Try structured parsing first
-        parsed = None
-        if parse_design_review_callback:
-            parsed = parse_design_review_callback(output)
-
-        # Retry once if response is empty or malformed
-        if parsed is None and (not schema_valid or not output or not output.strip()):
+        # Give the reviewer one chance to supply a valid decision.
+        if parsed is None:
             if log_callback:
                 log_callback(
                     "design_review_retry",
@@ -1609,8 +1607,8 @@ When addressing similar areas, try a different approach than what caused the reg
                 review_prompt
                 + "\n\n---\n\n"
                 + "IMPORTANT: Your previous response did not contain the required JSON format. "
-                + "You MUST respond with a JSON block containing exactly these fields:\n\n"
-                + '```json\n{\n  "verdict": "APPROVED" or "NEEDS_REVISION",\n'
+                + "Respond with a JSON block. Use APPROVED or NEEDS_REVISION as the verdict.\n\n"
+                + '```json\n{\n  "verdict": "NEEDS_REVISION",\n'
                 + '  "strengths": ["..."],\n  "issues": ["..."],\n  "questions": ["..."]\n}\n```\n\n'
                 + "All fields are required. Respond with ONLY the JSON block, no other text."
             )
@@ -1625,11 +1623,12 @@ When addressing similar areas, try a different approach than what caused the reg
                     response=output,
                 )
 
-            # Re-validate after retry
-            if is_empty_response_callback:
-                schema_valid = not is_empty_response_callback(output, "design_review")
-            if parse_design_review_callback:
-                parsed = parse_design_review_callback(output)
+            parsed = parse_review(output)
+
+        schema_valid = parsed is not None and (
+            is_empty_response_callback is None
+            or not is_empty_response_callback(output, "design_review")
+        )
 
         if parsed is not None:
             # Successfully parsed structured response
@@ -1652,49 +1651,26 @@ When addressing similar areas, try a different approach than what caused the reg
                     parsed=True,
                 )
         else:
-            # Fallback to keyword-based parsing for backwards compatibility
-            has_approved = "APPROVED" in output
-            has_needs_revision = "NEEDS_REVISION" in output
-
-            # Detect extraction failure: no verdict keywords found or empty response
-            if not output or not output.strip():
-                if log_callback:
-                    log_callback(
-                        "design_review_extraction_failed",
-                        design_path=design_path,
-                        reason="empty_response",
-                        response=output,
-                    )
-                approved = False
-                verdict = "NEEDS_REVISION"
-            elif not has_approved and not has_needs_revision:
-                if log_callback:
-                    log_callback(
-                        "design_review_extraction_failed",
-                        design_path=design_path,
-                        reason="no_verdict_keywords",
-                        response=output,
-                        schema_valid=schema_valid,
-                    )
-                # Default to NEEDS_REVISION when extraction fails
-                approved = False
-                verdict = "NEEDS_REVISION"
-            else:
-                approved = has_approved and not has_needs_revision
-                verdict = "APPROVED" if approved else "NEEDS_REVISION"
-
+            approved = False
+            verdict = "NEEDS_REVISION"
             result = {
                 "approved": approved,
                 "verdict": verdict,
+                "issues": ["The reviewer did not return a valid design verdict."],
                 "output": output,
             }
-
             if log_callback:
+                log_callback(
+                    "design_review_extraction_failed",
+                    design_path=design_path,
+                    reason="invalid_verdict" if output and output.strip() else "empty_response",
+                    response=output,
+                )
                 log_callback(
                     "design_review_completed",
                     design_path=design_path,
                     verdict=verdict,
-                    schema_valid=schema_valid,
+                    schema_valid=False,
                     parsed=False,
                 )
 
@@ -1786,27 +1762,24 @@ When addressing similar areas, try a different approach than what caused the reg
 
         output = run_agent_callback(review_prompt)
 
-        # Parse JSON output
-        try:
-            # Extract JSON block
-            match = re.search(r"```json\s*(\{.*?\})\s*```", output, re.DOTALL)
-            json_str = match.group(1) if match else output
-
-            result_data = json.loads(json_str)
-            verdict = result_data.get("verdict", "NEEDS_REVISION")
-            approved = verdict == "APPROVED"
+        result_data = parse_review_json(output)
+        if (
+            result_data is not None
+            and result_data.get("verdict") in ("APPROVED", "NEEDS_REVISION")
+            and is_string_list(result_data.get("feedback", []))
+            and type(result_data.get("score", 0)) in (int, float)
+        ):
+            verdict = result_data["verdict"]
             feedback = result_data.get("feedback", [])
             score = result_data.get("score", 0)
-
-        except (json.JSONDecodeError, AttributeError):
-            # Fallback
-            approved = "APPROVED" in output and "NEEDS_REVISION" not in output
-            verdict = "APPROVED" if approved else "NEEDS_REVISION"
+        else:
+            verdict = "NEEDS_REVISION"
             feedback = ["Failed to parse review output."]
             score = 0
             if log_callback:
                 log_callback("plan_review_parse_failed", output=output)
 
+        approved = verdict == "APPROVED"
         result = {
             "approved": approved,
             "verdict": verdict,

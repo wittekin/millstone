@@ -10,7 +10,7 @@ import hashlib
 import re
 from pathlib import Path
 
-from millstone.utils import read_project_text
+from millstone.utils import read_project_text, replace_project_bytes
 
 
 class TasklistManager:
@@ -492,6 +492,30 @@ class TasklistManager:
 
         return True, ""
 
+    @staticmethod
+    def _pending_task_blocks(content: str) -> list[tuple[str, tuple[str, ...], str | None]]:
+        """Capture pending task text, enclosing headings, and effective Group."""
+        sections: list[tuple[int, str]] = []
+        group = None
+        blocks = []
+        pattern = (
+            r"^(?P<heading>#{1,6})[ \t]+[^\n]*"
+            r"|^- \[ \][ \t]+[^\n]*(?:\n(?:[ \t]*\n)*[ \t]+[^ \t\n][^\n]*)*"
+        )
+        for match in re.finditer(pattern, content, re.MULTILINE):
+            line = match.group()
+            heading = match.group("heading")
+            if heading:
+                level = len(heading)
+                while sections and sections[-1][0] >= level:
+                    sections.pop()
+                sections.append((level, line))
+                if line.startswith("## Group:") and line.removeprefix("## Group:").strip():
+                    group = line
+            else:
+                blocks.append((line, tuple(section for _, section in sections), group))
+        return blocks
+
     def verify_compaction(
         self,
         original_content: str,
@@ -503,7 +527,7 @@ class TasklistManager:
         Checks:
         1. All unchecked tasks are still present
         2. File is shorter than before
-        3. No unchecked tasks were modified
+        3. Pending task blocks and their enclosing sections are unchanged
 
         Args:
             original_content: Content before compaction.
@@ -535,6 +559,11 @@ class TasklistManager:
                 False,
                 f"Compaction did not reduce file size: {len(original_content)} -> {len(new_content)} bytes",
             )
+
+        original_blocks = self._pending_task_blocks(original_content)
+        new_blocks = self._pending_task_blocks(new_content)
+        if original_blocks != new_blocks:
+            return False, "Pending task details or enclosing sections were modified."
 
         return (True, "")
 
@@ -569,6 +598,7 @@ class TasklistManager:
         print("Running compaction to reduce token usage...")
 
         tasklist_path = self._tasklist_path()
+        original_bytes = tasklist_path.read_bytes()
         original_content = read_project_text(tasklist_path)
         original_unchecked = self._extract_unchecked_tasks(original_content)
 
@@ -581,22 +611,27 @@ class TasklistManager:
             )
 
         compact_prompt = get_prompt_callback()
-        output = run_agent_callback(compact_prompt)
+        try:
+            output = run_agent_callback(compact_prompt)
+        except (Exception, KeyboardInterrupt):
+            replace_project_bytes(tasklist_path, original_bytes)
+            raise
 
-        # Read the compacted file
-        new_content = read_project_text(tasklist_path)
-
-        # Verify compaction sanity checks
-        success, error_msg = self.verify_compaction(
-            original_content, new_content, original_unchecked
-        )
+        try:
+            new_content = read_project_text(tasklist_path)
+        except (OSError, UnicodeError) as error:
+            success, error_msg = False, f"Could not read compacted tasklist: {error}"
+        else:
+            success, error_msg = self.verify_compaction(
+                original_content, new_content, original_unchecked
+            )
 
         if not success:
             print(f"Compaction sanity check FAILED: {error_msg}")
             print("Restoring original tasklist...")
 
             # Restore original
-            tasklist_path.write_text(original_content, encoding="utf-8")
+            replace_project_bytes(tasklist_path, original_bytes)
 
             if log_callback:
                 log_callback(

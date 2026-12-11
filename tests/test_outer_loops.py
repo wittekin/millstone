@@ -39,6 +39,46 @@ def _make_outer_manager(repo_dir: Path, **kwargs) -> OuterLoopManager:
     )
 
 
+@pytest.mark.parametrize(
+    "output",
+    [
+        "I cannot mark this proposal APPROVED.",
+        '{"verdict": "APPROVED",}',
+        '{"verdict": "NEEDS_REVISION", "verdict": "APPROVED", '
+        '"strengths": [], "issues": [], "feedback": [], "score": 0}',
+    ],
+)
+def test_design_and_plan_reviews_fail_closed(temp_repo, output):
+    manager = _make_outer_manager(temp_repo)
+    design = temp_repo / "design.md"
+    design.write_text("# Design\n", encoding="utf-8")
+
+    design_review = manager.review_design(
+        str(design),
+        load_prompt_callback=lambda _: "",
+        run_agent_callback=lambda _: output,
+    )
+    plan_review = manager.review_plan(
+        str(design),
+        "- [ ] Implement design",
+        load_prompt_callback=lambda _: "",
+        run_agent_callback=lambda _: output,
+    )
+
+    for review in (design_review, plan_review):
+        assert review["approved"] is False
+        assert review["verdict"] == "NEEDS_REVISION"
+
+
+def test_opportunity_review_rejects_conflicting_verdicts(temp_repo):
+    manager = _make_outer_manager(temp_repo)
+    review = manager._parse_analyze_review_verdict(
+        '{"verdict": "NEEDS_REVISION", "verdict": "APPROVED", "feedback": "Fix needed"}'
+    )
+
+    assert review["verdict"] == "NEEDS_REVISION"
+
+
 class MockOpportunityProvider:
     def list_opportunities(self) -> list[Opportunity]:
         return []
@@ -1121,17 +1161,16 @@ def test_run_design_with_reviewer_callback_reject_then_approve(temp_repo):
         if review_count[0] == 1:
             verdict = {
                 "verdict": "NEEDS_REVISION",
-                "approved": False,
+                "strengths": [],
                 "issues": ["Too vague"],
-                "feedback": "Add more detail",
+                "questions": [],
             }
         else:
             verdict = {
                 "verdict": "APPROVED",
-                "approved": True,
                 "strengths": ["Detailed"],
                 "issues": [],
-                "feedback": "",
+                "questions": [],
             }
         return f"```json\n{_json.dumps(verdict)}\n```"
 
