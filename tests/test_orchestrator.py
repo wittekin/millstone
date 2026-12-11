@@ -2061,7 +2061,7 @@ All done."""
             with (
                 patch.object(orch, "run_agent", side_effect=fake_run_agent),
                 patch.object(orch, "sanity_check_impl", return_value=None),
-                patch.object(orch, "delegate_commit", return_value=True),
+                patch.object(orch, "_commit_reviewed_changes", return_value=True),
             ):
                 assert orch.run_single_task() is True
 
@@ -2112,7 +2112,7 @@ All done."""
             with (
                 patch.object(orch, "run_agent", side_effect=fake_run_agent),
                 patch.object(orch, "sanity_check_impl", return_value=None),
-                patch.object(orch, "delegate_commit", return_value=True),
+                patch.object(orch, "_commit_reviewed_changes", return_value=True),
             ):
                 assert orch.run_single_task() is False
 
@@ -2153,7 +2153,7 @@ All done."""
             with (
                 patch.object(orch, "run_agent", side_effect=fake_run_agent),
                 patch.object(orch, "sanity_check_impl", return_value=None),
-                patch.object(orch, "delegate_commit", return_value=True),
+                patch.object(orch, "_commit_reviewed_changes", return_value=True),
             ):
                 assert orch.run_single_task() is True
 
@@ -4678,151 +4678,93 @@ class TestProgressOutput:
             orch.cleanup()
 
 
-class TestDelegateCommit:
-    """Tests for delegate_commit functionality."""
-
-    def test_local_commit_includes_reviewed_new_file_without_staging_unseen_file(self, temp_repo):
-        orch = Orchestrator(cli="codex", repo_dir=temp_repo)
+class TestVerifiedCommit:
+    def test_commit_prompt_uses_approved_diff_and_pinned_task(self, temp_repo):
+        orch = Orchestrator(repo_dir=temp_repo, task="Add an approved file")
         try:
-            (temp_repo / "approved.txt").write_text("approved", encoding="utf-8")
-            orch.git("add", "-N", "--", "approved.txt", check=True)
-            (temp_repo / "unseen.txt").write_text("unseen", encoding="utf-8")
+            (temp_repo / "approved file.txt").write_text("approved\n")
+            orch._stage_untracked_files()
+            parent = orch.git("rev-parse", "HEAD", check=True).strip()
+            approved = orch._candidate_diff(parent)
 
-            assert orch._commit_reviewed_changes("Add approved file")
-            assert orch.git("show", "HEAD:approved.txt", check=True) == "approved"
-            assert orch.git("status", "--porcelain", check=True).strip() == "?? unseen.txt"
+            def draft(prompt, *, role):
+                assert role == "builder"
+                assert "## Pinned Task" in prompt and "Add an approved file" in prompt
+                assert "## Approved Diff" in prompt and "+approved" in prompt
+                assert "git add -A" not in prompt
+                (temp_repo / "late file.txt").write_text("unrelated\n")
+                return "Add the approved file\n\nExplain the change."
+
+            with patch.object(orch, "run_agent", side_effect=draft):
+                assert orch._commit_reviewed_changes(
+                    "Add an approved file",
+                    parent=parent,
+                    expected_diff=approved,
+                    reviewed_diff=approved,
+                )
+            assert orch.git("show", "HEAD:approved file.txt", check=True).strip() == "approved"
+            assert orch.git("status", "--porcelain", check=True).strip() == '?? "late file.txt"'
+            assert orch.git("rev-parse", "HEAD^", check=True).strip() == parent
+            assert orch.loc_baseline_ref == orch.git("rev-parse", "HEAD", check=True).strip()
+            assert orch.git("log", "-1", "--format=%B", check=True).strip() == (
+                "Add the approved file\n\nExplain the change.\n\n"
+                "Generated with millstone orchestrator"
+            )
         finally:
             orch.cleanup()
 
-    def test_delegate_commit_uses_session_id_when_available(self, temp_repo):
-        """delegate_commit resumes the existing session when session_id is set."""
-        orch = Orchestrator()
+    def test_clean_tree_without_expected_commit_fails(self, temp_repo):
+        orch = Orchestrator(repo_dir=temp_repo, task="Update the README")
         try:
-            orch.session_id = "test-session-123"
-            orch.current_task_num = 1
-            orch.total_tasks = 1
+            readme = temp_repo / "README.md"
+            original = readme.read_bytes()
+            readme.write_bytes(original + b"\nReviewed content\n")
+            parent = orch.git("rev-parse", "HEAD", check=True).strip()
+            approved = orch._candidate_diff(parent)
+            orch._init_loc_baseline()
 
-            with patch.object(orch, "run_agent") as mock_run, patch.object(orch, "git") as mock_git:
-                mock_run.return_value = "Committed"
-                mock_git.return_value = ""  # No uncommitted changes = success
-                result = orch.delegate_commit()
+            def discard_after_review(*args, **kwargs):
+                readme.write_bytes(original)
+                return "Update the README"
 
-                mock_run.assert_called_once()
-                call_args = mock_run.call_args
-                # Should have resume argument with session_id
-                assert call_args.kwargs.get("resume") == "test-session-123"
-                assert result is True
+            with patch.object(orch, "run_agent", side_effect=discard_after_review):
+                assert not orch._commit_reviewed_changes(
+                    "Update the README",
+                    parent=parent,
+                    expected_diff=approved,
+                    reviewed_diff=approved,
+                )
+            assert not orch.git("status", "--porcelain", check=True)
+            assert orch.git("rev-parse", "HEAD", check=True).strip() == parent
+            assert orch.loc_baseline_ref == parent
+            assert "changed while drafting" in orch.last_commit_failure["status"]
         finally:
             orch.cleanup()
 
-    def test_delegate_commit_starts_fresh_when_no_session(self, temp_repo):
-        """delegate_commit starts fresh session when session_id is None."""
-        orch = Orchestrator()
+    def test_successful_git_command_without_a_new_commit_fails_verification(self, temp_repo):
+        orch = Orchestrator(repo_dir=temp_repo, task="Update the README")
         try:
-            orch.session_id = None
-            orch.current_task_num = 1
-            orch.total_tasks = 1
+            (temp_repo / "README.md").write_text("Reviewed content\n")
+            git = orch.git
+            parent = git("rev-parse", "HEAD", check=True).strip()
+            approved = orch._candidate_diff(parent)
 
-            with patch.object(orch, "run_agent") as mock_run, patch.object(orch, "git") as mock_git:
-                mock_run.return_value = "Committed"
-                mock_git.return_value = ""  # No uncommitted changes = success
-                result = orch.delegate_commit()
-
-                mock_run.assert_called_once()
-                call_args = mock_run.call_args
-                # Should not have resume argument
-                assert call_args.kwargs.get("resume") is None
-                assert result is True
-        finally:
-            orch.cleanup()
-
-    def test_delegate_commit_loads_commit_prompt(self, temp_repo):
-        """delegate_commit uses the commit_prompt.md file."""
-        orch = Orchestrator()
-        try:
-            orch.session_id = None
-            orch.current_task_num = 1
-            orch.total_tasks = 1
-
-            # Get the expected prompt content from file
-            expected_prompt = orch.load_prompt("commit_prompt.md")
-
-            with patch.object(orch, "run_agent") as mock_run, patch.object(orch, "git") as mock_git:
-                mock_run.return_value = "Committed"
-                mock_git.return_value = ""  # No uncommitted changes = success
-                orch.delegate_commit()
-
-                # Verify the exact prompt from file was used
-                prompt = mock_run.call_args.args[0]
-                assert prompt == expected_prompt
-        finally:
-            orch.cleanup()
-
-    def test_delegate_commit_returns_false_when_changes_remain(self, temp_repo):
-        """delegate_commit returns False if uncommitted changes remain after agent runs."""
-        orch = Orchestrator()
-        try:
-            orch.session_id = None
-            orch.current_task_num = 1
-            orch.total_tasks = 1
-
-            with patch.object(orch, "run_agent") as mock_run, patch.object(orch, "git") as mock_git:
-                mock_run.return_value = "I couldn't commit"
-                mock_git.return_value = "M orchestrate.py"  # Uncommitted changes remain
-                result = orch.delegate_commit()
-
-                assert result is False
-                # Verify git status was checked
-                mock_git.assert_called_with("status", "--porcelain")
-        finally:
-            orch.cleanup()
-
-    def test_delegate_commit_stores_failure_diagnostics(self, temp_repo):
-        """delegate_commit stores diagnostic info in last_commit_failure when commit fails."""
-        orch = Orchestrator()
-        try:
-            orch.session_id = None
-            orch.current_task_num = 1
-            orch.total_tasks = 1
-
-            with patch.object(orch, "run_agent") as mock_run, patch.object(orch, "git") as mock_git:
-                mock_run.return_value = "Builder output: attempted commit but hooks failed"
-                mock_git.return_value = "M orchestrate.py\nA new_file.txt"  # Uncommitted changes
-                result = orch.delegate_commit()
-
-                assert result is False
-                # Verify diagnostic info was stored
-                assert orch.last_commit_failure is not None
-                assert orch.last_commit_failure["status"] == "M orchestrate.py\nA new_file.txt"
-                assert "hooks failed" in orch.last_commit_failure["builder_output"]
-        finally:
-            orch.cleanup()
-
-    def test_delegate_commit_logs_builder_output_on_failure(self, temp_repo):
-        """delegate_commit logs builder output when commit fails."""
-        orch = Orchestrator()
-        try:
-            orch.session_id = None
-            orch.current_task_num = 1
-            orch.total_tasks = 1
+            def skip_commit(*args, **kwargs):
+                if args[0] == "commit":
+                    return ""
+                return git(*args, **kwargs)
 
             with (
-                patch.object(orch, "run_agent") as mock_run,
-                patch.object(orch, "git") as mock_git,
-                patch.object(orch, "log") as mock_log,
+                patch.object(orch, "git", side_effect=skip_commit),
+                patch.object(orch, "run_agent", return_value="Update the README"),
             ):
-                mock_run.return_value = "Commit rejected by pre-commit hook"
-                mock_git.return_value = "M test.py"
-                orch.delegate_commit()
-
-                # Verify log was called with commit_failed
-                commit_failed_calls = [
-                    c for c in mock_log.call_args_list if c.args[0] == "commit_failed"
-                ]
-                assert len(commit_failed_calls) == 1
-                call_kwargs = commit_failed_calls[0].kwargs
-                assert "builder_output" in call_kwargs
-                assert "pre-commit hook" in call_kwargs["builder_output"]
+                assert not orch._commit_reviewed_changes(
+                    "Update the README",
+                    parent=parent,
+                    expected_diff=approved,
+                    reviewed_diff=approved,
+                )
+            assert "expected parent and tree" in orch.last_commit_failure["status"]
         finally:
             orch.cleanup()
 
@@ -4943,57 +4885,6 @@ class TestLocBaseline:
                 diff_calls = [c for c in mock_git.call_args_list if "diff" in c.args]
                 assert len(diff_calls) >= 1
                 assert any("HEAD" in c.args for c in diff_calls)
-        finally:
-            orch.cleanup()
-
-    def test_delegate_commit_updates_baseline_on_success(self, temp_repo):
-        """delegate_commit updates the LoC baseline after successful commit."""
-        orch = Orchestrator()
-        try:
-            orch.session_id = None
-            orch.current_task_num = 1
-            orch.total_tasks = 1
-            orch._init_loc_baseline()
-
-            with (
-                patch.object(orch, "run_claude") as mock_run,
-                patch.object(orch, "git") as mock_git,
-            ):
-                # Simulate successful commit
-                mock_run.return_value = "Committed"
-                mock_git.side_effect = [
-                    "",  # status --porcelain (no uncommitted changes)
-                    "newhash123",  # rev-parse HEAD (for baseline update)
-                ]
-                result = orch.delegate_commit()
-
-                assert result is True
-                assert orch.loc_baseline_ref == "newhash123"
-        finally:
-            orch.cleanup()
-
-    def test_delegate_commit_does_not_update_baseline_on_failure(self, temp_repo):
-        """delegate_commit does not update baseline when commit fails."""
-        orch = Orchestrator()
-        try:
-            orch.session_id = None
-            orch.current_task_num = 1
-            orch.total_tasks = 1
-            orch._init_loc_baseline()
-            old_baseline = orch.loc_baseline_ref
-
-            with (
-                patch.object(orch, "run_claude") as mock_run,
-                patch.object(orch, "git") as mock_git,
-            ):
-                # Simulate failed commit
-                mock_run.return_value = "I couldn't commit"
-                mock_git.return_value = "M orchestrate.py"  # Uncommitted changes remain
-                result = orch.delegate_commit()
-
-                assert result is False
-                # Baseline should not have changed
-                assert orch.loc_baseline_ref == old_baseline
         finally:
             orch.cleanup()
 
@@ -5170,7 +5061,7 @@ class TestStatePersistence:
             with (
                 patch.object(orch, "run_agent", side_effect=fake_run_agent),
                 patch.object(orch, "sanity_check_impl", return_value=None),
-                patch.object(orch, "delegate_commit", return_value=True),
+                patch.object(orch, "_commit_reviewed_changes", return_value=True),
             ):
                 assert orch.run_single_task() is True
                 assert orch._current_task_id == "task-1"
@@ -18067,7 +17958,7 @@ class TestPrintFailureSummary:
                 patch.object(orch, "mechanical_checks", return_value=True),
                 patch.object(orch, "sanity_check_impl", return_value=None),
                 patch.object(orch, "save_task_metrics") as save_metrics,
-                patch.object(orch, "delegate_commit") as delegate_commit,
+                patch.object(orch, "_commit_reviewed_changes") as delegate_commit,
             ):
                 result = orch.run_single_task()
 
@@ -18150,7 +18041,9 @@ class TestPrintFailureSummary:
                 patch.object(orch, "_analyze_task_complexity", return_value={}),
                 patch.object(orch, "mechanical_checks", return_value=True),
                 patch.object(orch, "sanity_check_impl", return_value=None),
-                patch.object(orch, "delegate_commit", return_value=True) as delegate_commit,
+                patch.object(
+                    orch, "_commit_reviewed_changes", return_value=True
+                ) as delegate_commit,
             ):
                 result = orch.run_single_task()
 
@@ -18221,7 +18114,9 @@ class TestPrintFailureSummary:
                 patch.object(orch, "_analyze_task_complexity", return_value={}),
                 patch.object(orch, "mechanical_checks", return_value=True),
                 patch.object(orch, "sanity_check_impl", return_value=None),
-                patch.object(orch, "delegate_commit", return_value=True) as delegate_commit,
+                patch.object(
+                    orch, "_commit_reviewed_changes", return_value=True
+                ) as delegate_commit,
                 patch.object(provider, "update_task", wraps=provider.update_task) as update_task,
             ):
                 result = orch.run_single_task()
@@ -18462,7 +18357,7 @@ class TestUncheckedTaskPreservation:
                     patch.object(orch, "mechanical_checks", return_value=True),
                     patch.object(orch, "sanity_check_impl", return_value=None),
                     patch.object(orch, "sanity_check_review", return_value=None),
-                    patch.object(orch, "delegate_commit", return_value=True),
+                    patch.object(orch, "_commit_reviewed_changes", return_value=True),
                 ):
 
                     def mock_git_side_effect(cmd, *args, **kwargs):

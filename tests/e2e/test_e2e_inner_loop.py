@@ -49,16 +49,6 @@ def _make_file_change(filename: str = "feature.py", content: str = "def f(): pas
     return _effect
 
 
-def _do_commit(repo: Path) -> None:
-    """Perform an actual git commit (used as builder/commit side_effect)."""
-    subprocess.run(
-        ["git", "commit", "-m", "stub-cli e2e test commit"],
-        cwd=repo,
-        capture_output=True,
-        check=False,
-    )
-
-
 class TestWorkingDirectorySubstitution:
     """WORKING_DIRECTORY is resolved and no bare template tokens remain."""
 
@@ -79,11 +69,7 @@ class TestWorkingDirectorySubstitution:
         )
         stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
         stub_cli.add(role="reviewer", output=_APPROVED_JSON)
-        stub_cli.add(
-            role="builder",
-            output="Committed.",
-            side_effect=_do_commit,
-        )
+        stub_cli.add(role="builder", output="Implement the approved task")
 
         orch = Orchestrator(max_tasks=1)
         try:
@@ -156,11 +142,7 @@ class TestReviewerFeedbackForwarding:
         stub_cli.add(role="reviewer", output=_APPROVED_JSON)
 
         # Commit
-        stub_cli.add(
-            role="builder",
-            output="Committed.",
-            side_effect=_do_commit,
-        )
+        stub_cli.add(role="builder", output="Implement the approved task")
 
         orch = Orchestrator(max_tasks=1)
         try:
@@ -237,7 +219,7 @@ class TestReviewerFeedbackForwarding:
         )
         stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
         stub_cli.add(role="reviewer", output=_APPROVED_JSON)
-        stub_cli.add(role="builder", output="Committed.", side_effect=_do_commit)
+        stub_cli.add(role="builder", output="Implement the approved task")
 
         resumed = Orchestrator(max_tasks=1, max_cycles=1, continue_run=True)
         with (
@@ -323,7 +305,7 @@ class TestReviewerFeedbackForwarding:
         stub_cli.add(role="author", output=proposal)
         stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
         stub_cli.add(role="reviewer", output=_APPROVED_JSON)
-        stub_cli.add(role="builder", output="Committed.", side_effect=_do_commit)
+        stub_cli.add(role="builder", output="Implement the approved task")
 
         resumed = Orchestrator(
             max_tasks=1, max_cycles=1, continue_run=True, allow_tasklist_fix=True, quiet=True

@@ -46,15 +46,6 @@ def _make_file_change(filename: str = "feature.py", content: str = "def f(): pas
     return _effect
 
 
-def _do_commit(repo: Path) -> None:
-    subprocess.run(
-        ["git", "commit", "-m", "stub-cli e2e test commit"],
-        cwd=repo,
-        capture_output=True,
-        check=False,
-    )
-
-
 class TestImplSanityFlagsReachReviewer:
     """Impl sanity flags are injected into the reviewer prompt."""
 
@@ -77,7 +68,7 @@ class TestImplSanityFlagsReachReviewer:
         stub_cli.add(role="author", output="gibberish output", side_effect=_make_file_change())
         stub_cli.add(role="sanity", output=_SANITY_FLAG_JSON)
         stub_cli.add(role="reviewer", output=_APPROVED_JSON)
-        stub_cli.add(role="builder", output="Committed.", side_effect=_do_commit)
+        stub_cli.add(role="builder", output="Implement the approved task")
 
         orch = Orchestrator(max_tasks=1)
         try:
@@ -110,7 +101,7 @@ class TestImplSanityFlagsReachReviewer:
         stub_cli.add(role="author", output="Implemented feature.", side_effect=_make_file_change())
         stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
         stub_cli.add(role="reviewer", output=_APPROVED_JSON)
-        stub_cli.add(role="builder", output="Committed.", side_effect=_do_commit)
+        stub_cli.add(role="builder", output="Implement the approved task")
 
         orch = Orchestrator(max_tasks=1)
         try:
@@ -174,7 +165,7 @@ class TestReviewSanityFlagsReachBuilder:
         )
         stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
         stub_cli.add(role="reviewer", output=_APPROVED_JSON)
-        stub_cli.add(role="builder", output="Committed.", side_effect=_do_commit)
+        stub_cli.add(role="builder", output="Implement the approved task")
 
         orch = Orchestrator(max_tasks=1, max_cycles=2, repo_dir=temp_repo)
         try:
@@ -216,7 +207,7 @@ class TestFullFlowContinuesWithFlags:
         stub_cli.add(role="author", output="looks like gibberish", side_effect=_make_file_change())
         stub_cli.add(role="sanity", output=_SANITY_FLAG_JSON)
         stub_cli.add(role="reviewer", output=_APPROVED_JSON)
-        stub_cli.add(role="builder", output="Committed.", side_effect=_do_commit)
+        stub_cli.add(role="builder", output="Implement the approved task")
 
         orch = Orchestrator(max_tasks=1)
         try:
@@ -247,7 +238,7 @@ class TestFullFlowContinuesWithFlags:
         )
         stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
         stub_cli.add(role="reviewer", output=_APPROVED_JSON)
-        stub_cli.add(role="builder", output="Committed.", side_effect=_do_commit)
+        stub_cli.add(role="builder", output="Implement the approved task")
 
         orch = Orchestrator(max_tasks=1)
         try:
@@ -273,7 +264,7 @@ class TestFullFlowContinuesWithFlags:
         stub_cli.add(role="author", output="gibberish", side_effect=_make_file_change())
         stub_cli.add(role="sanity", output=_SANITY_FLAG_JSON)
         stub_cli.add(role="reviewer", output=_APPROVED_JSON)
-        stub_cli.add(role="builder", output="Committed.", side_effect=_do_commit)
+        stub_cli.add(role="builder", output="Implement the approved task")
 
         orch = Orchestrator(max_tasks=1)
         try:
@@ -309,7 +300,7 @@ class TestDangerousFlagsReachReviewer:
         stub_cli.add(role="author", output="Added migration.", side_effect=_write_sql)
         stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
         stub_cli.add(role="reviewer", output=_APPROVED_JSON)
-        stub_cli.add(role="builder", output="Committed.", side_effect=_do_commit)
+        stub_cli.add(role="builder", output="Implement the approved task")
 
         orch = Orchestrator(max_tasks=1)
         try:
@@ -372,7 +363,7 @@ class TestDangerousFlagsReachReviewer:
         stub_cli.add(role="author", output="Added migration.", side_effect=_write_sql)
         stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
         stub_cli.add(role="reviewer", output=_APPROVED_JSON)
-        stub_cli.add(role="builder", output="Committed.", side_effect=_do_commit)
+        stub_cli.add(role="builder", output="Implement the approved task")
 
         orch = Orchestrator(max_tasks=1)
         try:

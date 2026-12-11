@@ -137,7 +137,7 @@ def test_continue_rejected_design_from_checkpoint(temp_repo, stub_cli, manually_
     stub_cli.add(role="author", output="Implemented.", side_effect=_make_code_change)
     stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
     stub_cli.add(role="reviewer", output=_APPROVED_JSON)
-    stub_cli.add(role="builder", output="Committed.", side_effect=_commit_with_tick)
+    stub_cli.add(role="builder", output="Implement the approved task")
     resumed = _make_orchestrator(temp_repo, continue_run=True, max_cycles=1)
     try:
         with stub_cli.patch(resumed):
@@ -547,24 +547,13 @@ def _write_task(repo: Path) -> None:
 
 
 def _make_code_change(repo: Path) -> None:
-    """Create a Python file and stage it."""
+    """Implement and check off the selected task before review."""
     (repo / "impl.py").write_text("def stub(): pass\n")
     subprocess.run(["git", "add", "."], cwd=repo, capture_output=True, check=False)
-
-
-def _commit_with_tick(repo: Path) -> None:
-    """Tick the first unchecked task, stage all changes, and commit."""
     tasklist_path = repo / ".millstone" / "tasklist.md"
     content = tasklist_path.read_text()
     content = content.replace("- [ ]", "- [x]", 1)
     tasklist_path.write_text(content)
-    subprocess.run(["git", "add", "-A"], cwd=repo, capture_output=True, check=False)
-    subprocess.run(
-        ["git", "commit", "-m", "Stub: plan task"],
-        cwd=repo,
-        capture_output=True,
-        check=False,
-    )
 
 
 def _write_opportunities_stub(repo: Path) -> None:
@@ -631,7 +620,7 @@ class TestContinueAfterCompleteGate:
         stub_cli.add(role="author", output="Implemented.", side_effect=_make_code_change)
         stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
         stub_cli.add(role="reviewer", output=_APPROVED_JSON)
-        stub_cli.add(role="builder", output="Committed.", side_effect=_commit_with_tick)
+        stub_cli.add(role="builder", output="Implement the approved task")
 
         orch = Orchestrator(
             continue_run=True,
@@ -686,7 +675,7 @@ class TestContinueAfterCompleteGate:
         stub_cli.add(role="author", output="Implemented.", side_effect=_make_code_change)
         stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
         stub_cli.add(role="reviewer", output=_APPROVED_JSON)
-        stub_cli.add(role="builder", output="Committed.", side_effect=_commit_with_tick)
+        stub_cli.add(role="builder", output="Implement the approved task")
 
         orch = Orchestrator(
             continue_run=True,
@@ -744,7 +733,7 @@ class TestContinueAfterCompleteGate:
         stub_cli.add(role="author", output="Implemented.", side_effect=_make_code_change)
         stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
         stub_cli.add(role="reviewer", output=_APPROVED_JSON)
-        stub_cli.add(role="builder", output="Committed.", side_effect=_commit_with_tick)
+        stub_cli.add(role="builder", output="Implement the approved task")
 
         orch = Orchestrator(
             continue_run=True,

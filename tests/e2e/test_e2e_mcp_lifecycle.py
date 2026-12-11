@@ -19,16 +19,6 @@ _SANITY_OK_JSON = '{"status": "OK", "reason": ""}'
 _LIST_TASKS_JSON = '[{"id": "1", "title": "Stub task", "status": "todo", "description": ""}]'
 
 
-def _do_commit(repo: Path) -> None:
-    """Perform an actual git commit (used as builder/commit side_effect)."""
-    subprocess.run(
-        ["git", "commit", "-m", "stub-cli mcp e2e test commit"],
-        cwd=repo,
-        capture_output=True,
-        check=False,
-    )
-
-
 def _make_file_change(filename: str = "feature.py", content: str = "def f(): pass\n"):
     """Return a side_effect callable that creates a file and stages it."""
 
@@ -72,11 +62,7 @@ class TestMCPTasklistPromptContent:
         )
         stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
         stub_cli.add(role="reviewer", output=_APPROVED_JSON)
-        stub_cli.add(
-            role="builder",
-            output="Committed.",
-            side_effect=_do_commit,
-        )
+        stub_cli.add(role="builder", output="Implement the approved task")
 
         orch = Orchestrator(max_tasks=1)
         try:
@@ -147,11 +133,7 @@ class TestMCPTasklistFilterLabel:
         )
         stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
         stub_cli.add(role="reviewer", output=_APPROVED_JSON)
-        stub_cli.add(
-            role="builder",
-            output="Committed.",
-            side_effect=_do_commit,
-        )
+        stub_cli.add(role="builder", output="Implement the approved task")
 
         orch = Orchestrator(max_tasks=1)
         try:
@@ -202,11 +184,7 @@ class TestMCPTasklistFilterProject:
         )
         stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
         stub_cli.add(role="reviewer", output=_APPROVED_JSON)
-        stub_cli.add(
-            role="builder",
-            output="Committed.",
-            side_effect=_do_commit,
-        )
+        stub_cli.add(role="builder", output="Implement the approved task")
 
         orch = Orchestrator(max_tasks=1)
         try:
@@ -260,11 +238,7 @@ class TestMCPExplicitEmptyLabelsOverridesFilter:
         )
         stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
         stub_cli.add(role="reviewer", output=_APPROVED_JSON)
-        stub_cli.add(
-            role="builder",
-            output="Committed.",
-            side_effect=_do_commit,
-        )
+        stub_cli.add(role="builder", output="Implement the approved task")
 
         orch = Orchestrator(max_tasks=1)
         try:

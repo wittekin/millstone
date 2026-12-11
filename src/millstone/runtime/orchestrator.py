@@ -110,6 +110,7 @@ class BuilderArtifact:
     task_repair: TasklistItem | None = None
     sanity_flags: str | None = None
     review_base: str | None = None
+    commit_parent: str = ""
 
 
 @dataclass
@@ -2072,128 +2073,113 @@ class Orchestrator:
         )
         return result.stdout
 
-    def delegate_commit(self) -> bool:
-        """Ask the builder agent to commit its changes.
+    def _candidate_diff(
+        self, base: str, *, tree: str | None = None, exclude: Path | None = None
+    ) -> str:
+        """Render the same content-sensitive patch for review and commit verification."""
+        args = [
+            "diff",
+            "--binary",
+            "--full-index",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+        ]
+        args.append(base)
+        if tree is not None:
+            args.append(tree)
+        args.append("--")
+        if exclude is not None and exclude.is_relative_to(self.repo_dir):
+            args.append(f":(top,literal,exclude){exclude.relative_to(self.repo_dir).as_posix()}")
+        return self.git(*args, check=True)
 
-        The builder has full context of what it implemented and can write
-        better commit messages than the orchestrator parsing task text.
-        Uses the existing session if available, otherwise starts fresh.
-
-        If the builder commits code but leaves the tasklist unstaged
-        (a common oversight), we auto-commit the tasklist tick separately.
-
-        Returns:
-            True if commit succeeded (no uncommitted changes remain),
-            False if commit failed (changes still present).
-        """
-        success, failure_info = self._inner_loop_manager.delegate_commit(
-            tasklist=self.tasklist,
-            session_id=self.session_id,
-            load_prompt_callback=self.load_prompt,
-            run_agent_callback=self.run_agent,
-            log_callback=self.log,
-            update_loc_baseline_callback=self._update_loc_baseline,
-            task_prefix=self._task_prefix(),
-            git_callback=self.git,
+    def _commit_reviewed_changes(
+        self,
+        task_title: str,
+        *,
+        parent: str,
+        expected_diff: str,
+        reviewed_diff: str,
+        review_base: str | None = None,
+    ) -> bool:
+        """Draft a message, then commit exactly the eligible, reviewed Git content."""
+        default_message = next(
+            (line.strip() for line in task_title.splitlines() if line.strip()),
+            "Complete Millstone task",
         )
-        if not success and failure_info:
-            self.last_commit_failure = failure_info
-        return success
+        builder_output = ""
 
-    def _commit_reviewed_changes(self, task_title: str) -> bool:
-        """Commit reviewed changes when the builder's sandbox protects Git metadata."""
+        def fail(reason: str) -> bool:
+            self.last_commit_failure = {
+                "status": reason,
+                "builder_output": builder_output,
+            }
+            self.log("commit_failed", reason=reason, builder_output=builder_output[:2000])
+            progress(f"{self._task_prefix()} Git commit failed: {reason}")
+            return False
+
+        def matches_expected() -> bool:
+            return (
+                self.git("rev-parse", "HEAD", check=True).strip() == parent
+                and self._candidate_diff(parent) == expected_diff
+            )
+
         try:
-            if not self.git("status", "--porcelain", check=True).strip():
-                return True
-            snapshot = self.git("diff", "--binary", "HEAD", check=True)
-            # New files in the review already have intent-to-add entries.
-            # Update those entries and tracked paths without adding unseen files.
-            self.git("add", "-u", check=True)
-            if self.git("diff", "--binary", "--cached", "HEAD", check=True) != snapshot:
-                progress(
-                    f"{self._task_prefix()} Staged changes differ from the pre-commit snapshot."
-                )
-                return False
-            subject = next((line.strip() for line in task_title.splitlines() if line.strip()), "")
+            self.last_commit_failure = None
+            if not expected_diff or not matches_expected():
+                return fail("The pending patch no longer matches the approved change.")
+
+            change = (
+                f"Review base `{review_base or parent}`.\n\n## Approved Diff\n\n{reviewed_diff}"
+            )
+            if expected_diff != reviewed_diff:
+                change += f"\n\n## Pending Commit Diff\n\n{expected_diff}"
+            prompt = self.load_prompt("commit_prompt.md")
+            if "{{APPROVED_CHANGE}}" in prompt:
+                prompt = prompt.replace("{{APPROVED_CHANGE}}", change)
+            else:
+                prompt = f"{prompt}\n\n{change}"
+            prompt = self._with_pinned_task(prompt, self._task_for_prompt())
+            progress(f"{self._task_prefix()} Drafting commit message...")
+            builder_output = self.run_agent(prompt, role="builder").strip()
+            if not matches_expected():
+                return fail("The pending patch changed while drafting the commit message.")
+
+            paths = self.git("diff", "--name-only", "--no-renames", "-z", parent, "--", check=True)
+            self.git(
+                "--literal-pathspecs",
+                "add",
+                "-u",
+                "--",
+                *paths.rstrip("\0").split("\0"),
+                check=True,
+            )
+            expected_tree = self.git("write-tree", check=True).strip()
+            if self._candidate_diff(parent, tree=expected_tree) != expected_diff:
+                return fail("The staged tree differs from the approved change.")
+            if self.git("rev-parse", "HEAD", check=True).strip() != parent:
+                return fail("HEAD changed before the verified commit.")
+
+            message = builder_output or default_message
             self.git(
                 "commit",
                 "-m",
-                subject or "Complete Millstone task",
+                message,
                 "-m",
                 "Generated with millstone orchestrator",
                 check=True,
             )
+            commit, parents, tree = (
+                self.git("show", "-s", "--format=%H%n%P%n%T", "HEAD", check=True)
+                .strip()
+                .splitlines()
+            )
+            if commit == parent or parents != parent or tree != expected_tree:
+                return fail("The resulting commit does not have the expected parent and tree.")
+            self.log("commit_verified", commit=commit, parent=parents, tree=tree)
         except subprocess.CalledProcessError as error:
-            detail = (error.stderr or str(error)).strip()
-            self.log("commit_failed", error=detail)
-            progress(f"{self._task_prefix()} Git commit failed: {detail}")
-            return False
+            return fail((error.stderr or str(error)).strip())
         self._update_loc_baseline()
-        return True
-
-    def _auto_commit_tasklist_if_needed(self) -> bool:
-        """Auto-commit the tasklist checkbox if the builder left it unstaged.
-
-        When the builder commits code early but forgets to include the tasklist
-        tick, this ensures the task is still marked complete so it won't be
-        re-selected on the next run. Only applies to file-backed tasklists.
-
-        Returns True if no action was needed or the commit succeeded.
-        Returns False if the commit failed (task not fully completed).
-        """
-        import subprocess
-
-        from millstone.artifact_providers.mcp import MCPTasklistProvider
-
-        provider = self._outer_loop_manager.tasklist_provider
-        if isinstance(provider, MCPTasklistProvider):
-            return True  # MCP tasks are marked done via API, not file commits
-
-        status = self.git("status", "--porcelain").strip()
-        if not status:
-            return True
-
-        remaining_files = [line.split()[-1] for line in status.split("\n") if line.strip()]
-        tasklist_path = str(self.tasklist)
-
-        if len(remaining_files) == 1 and remaining_files[0] == tasklist_path:
-            self.log(
-                "auto_commit_tasklist",
-                reason="builder_early_commit_forgot_tasklist",
-                file=tasklist_path,
-            )
-            add_result = subprocess.run(
-                ["git", "add", tasklist_path],
-                cwd=self.repo_dir,
-                capture_output=True,
-            )
-            if add_result.returncode != 0:
-                progress(
-                    f"{self._task_prefix()} ERROR: git add for tasklist failed "
-                    f"(rc={add_result.returncode})"
-                )
-                return False
-            commit_result = subprocess.run(
-                [
-                    "git",
-                    "commit",
-                    "-m",
-                    "Mark task complete in tasklist\n\nGenerated with millstone orchestrator",
-                ],
-                cwd=self.repo_dir,
-                capture_output=True,
-            )
-            if commit_result.returncode != 0:
-                progress(
-                    f"{self._task_prefix()} ERROR: git commit for tasklist failed "
-                    f"(rc={commit_result.returncode})"
-                )
-                return False
-            progress(
-                f"{self._task_prefix()} Auto-committed tasklist tick "
-                "(builder committed code but forgot to stage tasklist)"
-            )
-
         return True
 
     def load_prompt(self, name: str) -> str:
@@ -4415,10 +4401,10 @@ class Orchestrator:
                 )
                 # Use the diff from the builder's commit(s) for review.
                 # Also include any uncommitted changes on top of the builder's commits.
-                git_diff = self.git("diff", pre_build_head)
+                git_diff = self._candidate_diff(pre_build_head)
                 git_status = self.git("diff", "--stat", pre_build_head)
             else:
-                git_diff = self.git("diff", "HEAD")
+                git_diff = self._candidate_diff(current_head)
                 git_status = self.git("status", "--short")
 
             # Update pre_build_head so the next cycle (if reviewer rejects)
@@ -4433,10 +4419,11 @@ class Orchestrator:
                 builder_committed=builder_committed,
                 task_repair=task_repair,
                 review_base=review_base,
+                commit_parent=current_head,
             )
 
         def builder_validator(artifact: BuilderArtifact) -> tuple[bool, str | None]:
-            nonlocal empty_diff_retried
+            nonlocal empty_diff_retried, pre_build_head
 
             if not self.mechanical_checks():
                 return False, "Mechanical checks failed"
@@ -4470,9 +4457,13 @@ class Orchestrator:
                 # Update artifact with new state
                 artifact.output = retry_output
                 self._stage_untracked_files()  # Re-check for new untracked files
-                artifact.review_base = self.git("rev-parse", "HEAD").strip()
+                retry_head = self.git("rev-parse", "HEAD", check=True).strip()
+                if retry_head != artifact.commit_parent:
+                    artifact.builder_committed = True
+                    pre_build_head = retry_head
+                artifact.commit_parent = retry_head
                 artifact.git_status = self.git("status", "--short")
-                artifact.git_diff = self.git("diff", "HEAD")
+                artifact.git_diff = self._candidate_diff(artifact.review_base or retry_head)
 
                 # Re-log git state after retry
                 self.log(
@@ -4584,26 +4575,31 @@ class Orchestrator:
             return BuilderVerdict(approved, decision, review_output, feedback_text)
 
         # State tracking for the loop
-        loop_state: dict[str, str | None] = {"failure_reason": None}
+        loop_state: dict[str, str | None] = {"failure_reason": None, "completion": None}
 
         def builder_on_success(artifact: BuilderArtifact, verdict: BuilderVerdict) -> bool:
-            local_commit = self._cli_builder == "codex" and not self._codex_yolo
+            parent = artifact.commit_parent
             if (
-                local_commit
-                and not artifact.builder_committed
-                and (
-                    self.git("rev-parse", "HEAD", check=True).strip() != pre_build_head
-                    or self.git("diff", "HEAD", check=True) != artifact.git_diff
-                )
+                self.git("rev-parse", "HEAD", check=True).strip() != parent
+                or self._candidate_diff(artifact.review_base or parent) != artifact.git_diff
             ):
                 loop_state["failure_reason"] = "changes_after_review"
                 progress(f"{self._task_prefix()} Working tree changed during review.")
                 return False
 
+            pending_diff = (
+                self._candidate_diff(parent) if artifact.builder_committed else artifact.git_diff
+            )
             if artifact.task_repair is not None:
                 repair = artifact.task_repair
                 if pending_file_task and not self.no_tasklist_edits:
                     repair = replace(repair, status=TaskStatus.done)
+                repair_path = None
+                if isinstance(tasklist_provider, FileTasklistProvider):
+                    repair_path = tasklist_provider.path
+                elif isinstance(tasklist_provider, TkTasklistProvider):
+                    repair_path = tasklist_provider.path / f"{repair.task_id}.md"
+                outside_repair = self._candidate_diff(parent, exclude=repair_path)
                 try:
                     self._ensure_tasklist_provider_author_callback()
                     tasklist_provider.update_task(repair)
@@ -4611,6 +4607,16 @@ class Orchestrator:
                 except Exception as exc:
                     loop_state["failure_reason"] = f"task_repair_failed: {exc}"
                     return False
+                if (
+                    self.git("rev-parse", "HEAD", check=True).strip() != parent
+                    or self._candidate_diff(parent, exclude=repair_path) != outside_repair
+                ):
+                    loop_state["failure_reason"] = "changes_after_review"
+                    progress(
+                        f"{self._task_prefix()} Task repair changed files outside the approved repair."
+                    )
+                    return False
+                pending_diff = self._candidate_diff(parent)
 
             # Detect false positive
             is_false_positive = False
@@ -4631,18 +4637,22 @@ class Orchestrator:
             )
 
             if self.eval_on_task != "none" and not self.skip_eval:
-                before_eval = self.git("diff", "HEAD", check=True) if local_commit else None
                 gate_passed, _ = self._run_eval_gate(task_text=task_text)
                 if not gate_passed:
                     loop_state["failure_reason"] = "eval_gate_failed"
                     return False
-                if before_eval is not None and self.git("diff", "HEAD", check=True) != before_eval:
+                if (
+                    self.git("rev-parse", "HEAD", check=True).strip() != parent
+                    or self._candidate_diff(parent) != pending_diff
+                ):
                     loop_state["failure_reason"] = "changes_after_review"
                     progress(f"{self._task_prefix()} Evaluation changed the working tree.")
                     return False
 
             provider = self._outer_loop_manager.tasklist_provider
             closed_ticket: tuple[TkTasklistProvider, str, TaskStatus] | None = None
+            ticket_path: Path | None = None
+            outside_ticket = ""
             if isinstance(provider, TkTasklistProvider) and not self.task and self._current_task_id:
                 task_id = self._current_task_id
                 try:
@@ -4650,6 +4660,8 @@ class Orchestrator:
                     if ticket is None or ticket.status == TaskStatus.blocked:
                         raise ValueError(f"selected ticket {task_id} is missing or blocked")
                     if ticket.status != TaskStatus.done:
+                        ticket_path = provider.path / f"{task_id}.md"
+                        outside_ticket = self._candidate_diff(parent, exclude=ticket_path)
                         provider.update_task_status(task_id, TaskStatus.done)
                         closed_ticket = (provider, task_id, ticket.status)
                 except (KeyError, OSError, ValueError) as exc:
@@ -4669,63 +4681,35 @@ class Orchestrator:
                         progress(f"{self._task_prefix()} ERROR: failed to reopen tk ticket: {exc}")
                 return False
 
-            if artifact.builder_committed:
-                # Builder committed during this cycle. Check if there are
-                # remaining uncommitted changes (e.g. from a review-fix cycle
-                # where the builder edited files without committing again).
-                worktree_status = self.git("status", "--porcelain").strip()
-                tasklist_path = str(self.tasklist)
-                non_tasklist_dirty = any(
-                    line.split()[-1] != tasklist_path
-                    for line in worktree_status.split("\n")
-                    if line.strip()
-                )
+            if ticket_path is not None:
+                if (
+                    self.git("rev-parse", "HEAD", check=True).strip() != parent
+                    or self._candidate_diff(parent, exclude=ticket_path) != outside_ticket
+                ):
+                    return fail_completion("changes_after_review")
+                pending_diff = self._candidate_diff(parent)
 
-                if non_tasklist_dirty:
-                    # There are uncommitted changes beyond the tasklist —
-                    # delegate a commit for the remaining edits.
-                    progress(
-                        f"{self._task_prefix()} Builder committed earlier but "
-                        "uncommitted changes remain — delegating commit."
-                    )
-                    if not self.delegate_commit():
-                        return fail_completion("commit_failed")
-                else:
-                    progress(
-                        f"{self._task_prefix()} Skipping commit delegation (builder already committed)."
-                    )
-                    # Auto-commit the tasklist checkbox if it's the only
-                    # remaining dirty file (file-backed tasklist only).
-                    if not self._auto_commit_tasklist_if_needed():
-                        return fail_completion("tasklist_commit_failed")
-
-                # Update baseline so next task measures LoC from this commit
+            if pending_diff and not self._commit_reviewed_changes(
+                task_text,
+                parent=parent,
+                expected_diff=pending_diff,
+                reviewed_diff=artifact.git_diff,
+                review_base=artifact.review_base,
+            ):
+                return fail_completion("commit_failed")
+            if not pending_diff and artifact.builder_committed:
                 self._update_loc_baseline()
-
-                if not self._finalize_remote_task_completion():
-                    loop_state["failure_reason"] = "remote_task_completion"
-                    return False
-
-                if self.eval_on_commit and not self._run_eval_on_commit(task_text=task_text):
-                    return fail_completion("eval_regression")
-
-                self.accumulate_group_context(task_text, git_diff=artifact.git_diff)
-                return True
-
-            committed = (
-                self._commit_reviewed_changes(task_text) if local_commit else self.delegate_commit()
+            if not self._finalize_remote_task_completion():
+                return fail_completion("remote_task_completion")
+            if self.eval_on_commit and not self._run_eval_on_commit(task_text=task_text):
+                return fail_completion("eval_regression")
+            self.accumulate_group_context(task_text, git_diff=artifact.git_diff)
+            loop_state["completion"] = (
+                "Completed and committed"
+                if pending_diff or artifact.builder_committed
+                else "Completed without a Git change"
             )
-            if committed:
-                if not self._finalize_remote_task_completion():
-                    loop_state["failure_reason"] = "remote_task_completion"
-                    return False
-                if self.eval_on_commit and not self._run_eval_on_commit(task_text=task_text):
-                    return fail_completion("eval_regression")
-
-                self.accumulate_group_context(task_text, git_diff=artifact.git_diff)
-                return True
-
-            return fail_completion("commit_failed")
+            return True
 
         # Run the review loop.  When required_approvals > 1, each approval
         # round gets a fresh reviewer session while the builder keeps context.
@@ -4806,7 +4790,9 @@ class Orchestrator:
                 eval_before,
                 self._get_latest_eval() if eval_enabled else None,
             )
-            progress(f"{self._task_prefix()} Completed and committed after {self.cycle} cycle(s)")
+            progress(
+                f"{self._task_prefix()} {loop_state['completion']} after {self.cycle} cycle(s)"
+            )
             review_summary = result.verdict.feedback if result.verdict else None
             _worker_finish("success", review_summary=review_summary)
             return True
