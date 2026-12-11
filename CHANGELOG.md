@@ -6,6 +6,13 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+## [0.6.28] - 2026-12-11
+
+### Changed
+
+- Ask builders to verify the final diff after updating task status and to check saved review findings against the current checkout before applying them.
+- Give reviewers the verification instructions before the candidate diff and require evidence for material requirements and scope findings.
+
 ## [0.6.27] - 2026-12-11
 
 ### Fixed

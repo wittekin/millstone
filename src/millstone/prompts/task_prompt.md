@@ -1,22 +1,13 @@
 Implement the pinned task.
 
-## Task Execution Loop
+Inspect the existing changes before editing. Make the smallest change that satisfies the pinned criteria and follows the project's conventions. If the task has no recorded criteria, use the requested outcome and the repository to determine how to verify it. Report any ambiguity that prevents you from proceeding.
 
-### Analyze
-- Identify the files, artifacts, and constraints that matter.
-- Decide the smallest change that fully resolves the task.
+Use the project's checks to verify the changed behavior and the existing behavior it must preserve. Add regression coverage for behavioral changes when appropriate for the project. For non-code tasks, use the most direct check available.
 
-### Implement
-- Complete only this task.
-- Keep changes consistent with the repo.
-- Update future task text only if the completed work makes it inaccurate: {{TASKLIST_UPDATE_INSTRUCTIONS}}
+If the completed work makes future task text inaccurate and tasklist edits are allowed, use the provider's update instructions.
 
-### Verify
-- Run checks appropriate to the task.
-- For behavioral changes, include tests when the repo expects them.
-- For non-code tasks, use the most direct verification available.
+{{TASKLIST_UPDATE_INSTRUCTIONS}}
 
-### Complete
-- Summarize what changed and how you verified it.
-- If blocked, say exactly why.
-- Stop after this task. Do not commit or push.
+Inspect the full candidate diff, including any tasklist edits, and remove any unrelated changes you introduced. Preserve existing formatting and line endings.
+
+Summarize what changed, the checks you ran and their results, and any material gaps or blockers. Stop after the pinned task. Leave committing and pushing to the workflow.

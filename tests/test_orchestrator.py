@@ -2430,6 +2430,10 @@ class TestTasklistFlag:
             assert prompt.startswith("## Pinned Task")
             assert "- [ ] **Task One**: first task" in prompt
             assert "Use the backlog for context about the pinned record." in prompt
+            assert prompt.index("After any completion update, inspect the full candidate diff") > (
+                prompt.index("Mark exactly this one task complete")
+            )
+            assert "and stop" not in prompt
             assert "first unchecked" not in prompt.lower()
         finally:
             orch.cleanup()
@@ -2470,16 +2474,19 @@ class TestTasklistFlag:
 
         orch = Orchestrator(tasklist=".millstone/tasklist.md")
         try:
-            prompt = orch.get_review_prompt()
+            prompt = orch.get_review_prompt(git_diff="diff --git a/example b/example")
             assert prompt.startswith("## Pinned Task")
             assert "- [ ] **Task One**: first task" in prompt
             assert "work outside the pinned scope" in prompt
             assert "Explain which work should be reverted, deferred, or narrowed." in prompt
+            assert prompt.index("Independently verify each material requirement") < prompt.index(
+                "diff --git a/example b/example"
+            )
         finally:
             orch.cleanup()
 
     def test_build_scoped_feedback_prompt_repeats_selected_task_scope(self, temp_repo):
-        """Fix-cycle feedback re-states the selected task and out-of-scope rule."""
+        """Fix-cycle feedback keeps the selected task and distinguishes the current base."""
         tasklist = temp_repo / ".millstone" / "tasklist.md"
         tasklist.write_text(
             "# Tasklist\n\n- [ ] **Task One**: first task\n- [ ] **Task Two**: second task\n"
@@ -2492,7 +2499,12 @@ class TestTasklistFlag:
             assert "## Review Feedback" in prompt
             assert "- [ ] **Task One**: first task" in prompt
             assert "Keep all other tasks unchanged" in prompt
-            assert "Remove work for Task Two." in prompt
+            guidance, finding = prompt.split("## Review Feedback\n\n", 1)[1].split("\n\n", 1)
+            assert "earlier candidate" in guidance
+            assert "against the current checkout" in guidance
+            assert "preserve intervening changes" in guidance
+            assert "current base" in guidance
+            assert finding == "Remove work for Task Two."
         finally:
             orch.cleanup()
 
@@ -2760,15 +2772,18 @@ class TestTaskFlag:
         finally:
             orch.cleanup()
 
-    def test_task_prompt_has_required_sections(self):
-        """Task prompt contains required sections."""
+    def test_task_prompt_asks_for_verification_and_final_diff(self):
+        """Direct tasks retain verification guidance without requiring recorded criteria."""
         orch = Orchestrator(task="test task")
         try:
             prompt = orch.get_task_prompt()
-            assert "## Task Execution Loop" in prompt or "Task Execution Loop" in prompt
-            assert "Analyze" in prompt
-            assert "Implement" in prompt
-            assert "Verify" in prompt
+            assert (
+                "use the requested outcome and the repository to determine how to verify" in prompt
+            )
+            assert (
+                "verify the changed behavior and the existing behavior it must preserve" in prompt
+            )
+            assert "Inspect the full candidate diff, including any tasklist edits" in prompt
         finally:
             orch.cleanup()
 
