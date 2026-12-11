@@ -15,6 +15,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from millstone.runtime.orchestrator import Orchestrator
 from tests.e2e.conftest import StubCli
 
@@ -61,6 +63,17 @@ class TestImplSanityFlagsReachReviewer:
     ) -> None:
         """When impl sanity check returns HALT, the reviewer prompt contains
         the flag reason under 'Automated Sanity Check Flags'."""
+        (temp_repo / ".millstone" / "tasklist.md").write_text(
+            "# Tasklist\n\n"
+            "- [ ] Add the feature\n"
+            "  - ID: add-feature\n"
+            "  **Acceptance criteria:**\n"
+            "    - The feature returns the expected result.\n\n"
+            "- [ ] Update the docs\n"
+            "  **Acceptance criteria:**\n"
+            "    - The docs describe the feature.\n",
+            encoding="utf-8",
+        )
         stub_cli.add(role="author", output="gibberish output", side_effect=_make_file_change())
         stub_cli.add(role="sanity", output=_SANITY_FLAG_JSON)
         stub_cli.add(role="reviewer", output=_APPROVED_JSON)
@@ -78,6 +91,13 @@ class TestImplSanityFlagsReachReviewer:
         reviewer_calls = [c for c in stub_cli.calls if c.role == "reviewer"]
         assert reviewer_calls, "No reviewer call recorded"
         reviewer_prompt = reviewer_calls[0].prompt
+        sanity_prompt = next(c.prompt for c in stub_cli.calls if c.role == "sanity")
+        sanity_task = sanity_prompt.split("\n\n---\n\n", 1)[0]
+        assert sanity_task == reviewer_prompt.split("\n\n---\n\n", 1)[0]
+        assert sanity_task.startswith("## Pinned Task")
+        assert "ID: add-feature" in sanity_task
+        assert "The feature returns the expected result." in sanity_task
+        assert "The docs describe the feature." not in sanity_task
 
         assert "Automated Sanity Check Flags" in reviewer_prompt
         assert "incoherent" in reviewer_prompt
@@ -112,31 +132,51 @@ class TestImplSanityFlagsReachReviewer:
 class TestReviewSanityFlagsReachBuilder:
     """Review sanity flags flow into builder feedback when review is unparseable."""
 
-    def test_flagged_review_includes_reason_in_builder_feedback(
-        self, stub_cli: StubCli, temp_repo: Path
+    @pytest.mark.parametrize(
+        ("review_output", "warning", "truncated"),
+        [
+            pytest.param(
+                "feature.py should return 1 instead of None. Run the feature test.",
+                "",
+                False,
+                id="malformed-but-actionable",
+            ),
+            pytest.param(
+                "I dunno, looks weird to me maybe?",
+                "The review gives no usable next step.",
+                False,
+                id="vague",
+            ),
+            pytest.param(
+                "No specific issue was given. ".ljust(4000, ".")
+                + "\nfeature.py should return 1 instead of None.",
+                "The visible excerpt gives no usable next step.",
+                True,
+                id="truncated-before-actionable-finding",
+            ),
+        ],
+    )
+    def test_fallback_checks_the_exact_feedback_forwarded_to_builder(
+        self, stub_cli: StubCli, temp_repo: Path, review_output: str, warning: str, truncated: bool
     ) -> None:
-        """When the review is unparseable and review sanity check flags it,
-        the builder gets the flag reason prepended to its feedback and the
-        review is treated as REQUEST_CHANGES (builder gets a second chance)."""
+        """Unparseable feedback triggers a revision even when sanity finds it actionable."""
         stub_cli.add(role="author", output="Implemented.", side_effect=_make_file_change())
-        stub_cli.add(role="sanity", output=_SANITY_OK_JSON)  # impl sanity: OK
-        # Unparseable review output — triggers review sanity check
-        stub_cli.add(role="reviewer", output="I dunno, looks weird to me maybe?")
+        stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
+        stub_cli.add(role="reviewer", output=review_output)
         stub_cli.add(
             role="sanity",
-            output='{"status": "HALT", "reason": "Review is incoherent and provides no actionable feedback"}',
+            output=f'{{"status": "HALT", "reason": "{warning}"}}' if warning else _SANITY_OK_JSON,
         )
-        # Builder retry after REQUEST_CHANGES from flagged review
         stub_cli.add(
             role="author",
             output="Fixed.",
             side_effect=_make_file_change("feature.py", "def f(): return 1\n"),
         )
-        stub_cli.add(role="sanity", output=_SANITY_OK_JSON)  # impl sanity on retry: OK
+        stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
         stub_cli.add(role="reviewer", output=_APPROVED_JSON)
         stub_cli.add(role="builder", output="Committed.", side_effect=_do_commit)
 
-        orch = Orchestrator(max_tasks=1)
+        orch = Orchestrator(max_tasks=1, max_cycles=2, repo_dir=temp_repo)
         try:
             with stub_cli.patch(orch):
                 exit_code = orch.run()
@@ -145,11 +185,24 @@ class TestReviewSanityFlagsReachBuilder:
 
         assert exit_code == 0
 
-        # The retry builder call should contain the review sanity flag in its prompt
-        author_calls = [c for c in stub_cli.calls if c.role == "author"]
-        assert len(author_calls) >= 2, f"Expected retry, got {len(author_calls)} author calls"
-        retry_prompt = author_calls[1].prompt
-        assert "Review sanity check flagged" in retry_prompt or "incoherent" in retry_prompt
+        stub_cli.assert_roles_consumed(
+            ["author", "sanity", "reviewer", "sanity", "author", "sanity", "reviewer", "builder"]
+        )
+        sanity_prompt = stub_cli.calls[3].prompt
+        revision_prompt = stub_cli.calls[4].prompt
+        excerpt = sanity_prompt.split("## Reviewer Feedback Excerpt\n\n", 1)[1].removesuffix(
+            "\n\n\n<!-- prompt_name: sanity_check_review.md -->"
+        )
+        if truncated:
+            assert excerpt == review_output[:4000] + "\n\n[Review excerpt truncated]"
+        else:
+            assert excerpt == review_output
+        expected_feedback = (
+            f"[Review sanity check flagged: {warning}]\n\n{excerpt}" if warning else excerpt
+        )
+        assert revision_prompt.split("## Review Feedback\n\n", 1)[1].split("\n\n", 1)[1] == (
+            expected_feedback
+        )
 
 
 class TestFullFlowContinuesWithFlags:

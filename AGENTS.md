@@ -63,14 +63,14 @@ If you reply back to the user, you are handing control back to them which means 
 ### Inner Loop (Task Execution)
 
 ```
-Builder → Sanity ✓ → Reviewer → Sanity ✓ → [Fix Loop] → Commit
+Builder → Mechanical checks → Implementation sanity (advisory) → Reviewer → Commit if approved
 ```
 
 1. Builder agent implements task from tasklist or --task
 2. Mechanical checks (LoC threshold, sensitive files)
-3. Sanity check on implementation (sanity role/provider)
+3. Implementation sanity check reads the pinned task and bounded candidate evidence. Any flag goes to the reviewer.
 4. Reviewer agent evaluates changes
-5. Sanity check on review (sanity role/provider)
+5. A review that fails to parse triggers an advisory sanity check on the same excerpt sent to the builder. Approval requires a valid structured verdict.
 6. Commit approved changes. Millstone commits for sandboxed Codex builders. Other builders handle their own commits.
 7. If reviewer returns `TASK_IMPOSSIBLE`: stop early with a recommended tasklist fix by default; with `--allow-tasklist-fix`, let the builder repair the selected tasklist entry and corresponding code in the next cycle through the active tasklist provider
 
@@ -92,7 +92,7 @@ Analyze → Design → Plan → [Inner Loop]
 - `run()` - Main entry point, handles --continue and task loop
 - `run_single_task()` - One task through build-review cycle
 - `mechanical_checks()` - LoC threshold, sensitive file detection
-- `sanity_check_impl()` / `sanity_check_review()` - LLM-based validation
+- `sanity_check_impl()` / `sanity_check_review()` - Advisory checks on implementation evidence and fallback review feedback
 - `delegate_commit()` - Has builder commit its own changes
 
 **Outer loops**:
@@ -145,7 +145,7 @@ Built-in templates are in `src/millstone/prompts/` with `{{PLACEHOLDER}}` substi
 - `config.toml` - Per-repo configuration
 - `policy.toml` - Policy overrides (limits/sensitive/dangerous/tasklist/eval)
 - `project.toml` - Project-specific command overrides (tests/lint/typing/etc.)
-- `STOP.md` - Created by sanity check to halt on problems
+- `STOP.md` - Legacy external flag file consumed by the sanity checks
 
 ## Configuration
 

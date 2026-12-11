@@ -142,11 +142,11 @@ SANITY_CHECK_SCHEMA = {
         "status": {
             "type": "string",
             "enum": ["OK", "HALT"],
-            "description": "Whether to proceed (OK) or halt for human intervention (HALT)",
+            "description": "OK means no advisory concern. HALT adds an advisory flag.",
         },
         "reason": {
             "type": "string",
-            "description": "Explanation of why halting (include when HALT)",
+            "description": "Empty for OK. For HALT, describe the concern and its evidence.",
         },
     },
     "required": ["status", "reason"],

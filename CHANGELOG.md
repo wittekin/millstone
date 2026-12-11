@@ -6,6 +6,13 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+## [0.6.29] - 2026-12-11
+
+### Changed
+
+- Give the implementation sanity check the pinned task and its acceptance criteria so it can flag concrete discrepancies for the reviewer.
+- Give the fallback review sanity check and the builder the same feedback excerpt and mark truncated excerpts. Clarify that sanity flags are advisory and approval requires a structured review verdict.
+
 ## [0.6.28] - 2026-12-11
 
 ### Changed

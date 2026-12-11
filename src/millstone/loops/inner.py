@@ -115,10 +115,12 @@ class InnerLoopManager:
         git_diff: str,
         load_prompt_callback: Callable[[str], str],
         run_agent_callback: Callable[..., str],
+        *,
+        pinned_task_context: str = "",
     ) -> str | None:
         """Sanity check implementation before review.
 
-        Uses structured output to get OK/FLAG signal from the sanity check agent.
+        Uses structured output to get an OK or advisory HALT signal.
         Flags are passed to the reviewer as advisory context rather than halting.
 
         Args:
@@ -127,6 +129,7 @@ class InnerLoopManager:
             git_diff: Output of `git diff`.
             load_prompt_callback: Callback to load prompt templates.
             run_agent_callback: Callback to invoke the LLM agent.
+            pinned_task_context: Rendered task identity and acceptance criteria.
 
         Returns:
             Flag reason string if concerns were raised, None if OK.
@@ -139,7 +142,7 @@ class InnerLoopManager:
 
         print("Running implementation sanity check...")
         output = run_agent_callback(
-            prompt,
+            pinned_task_context + prompt,
             role="sanity",
             output_schema="sanity_check",
         )
@@ -170,11 +173,11 @@ class InnerLoopManager:
     ) -> str | None:
         """Sanity check review before passing back to builder.
 
-        Uses structured output to get OK/FLAG signal from the sanity check agent.
+        Uses structured output to get an OK or advisory HALT signal.
         Flags are logged as warnings rather than halting the session.
 
         Args:
-            review_output: Output from the reviewer agent.
+            review_output: The same reviewer excerpt the builder receives.
             load_prompt_callback: Callback to load prompt templates.
             run_agent_callback: Callback to invoke the LLM agent.
 
@@ -183,7 +186,7 @@ class InnerLoopManager:
         """
         prompt = load_prompt_callback("sanity_check_review.md")
         prompt = prompt.replace("{{ORCHESTRATOR_DIR}}", str(self.work_dir))
-        prompt = prompt.replace("{{REVIEW_OUTPUT}}", review_output[:6000])
+        prompt = prompt.replace("{{REVIEW_OUTPUT}}", review_output)
 
         print("Running review sanity check...")
         output = run_agent_callback(

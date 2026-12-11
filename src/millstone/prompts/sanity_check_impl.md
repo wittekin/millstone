@@ -1,33 +1,19 @@
 # Sanity Check: Implementation
 
-Check whether the author's work is reasonable enough to send to review.
-Do not do a full review.
+Keep the checkout read-only. Use the pinned task and the supplied evidence to identify serious concerns for the reviewer. The author report, Git status, and diff are excerpts and may be incomplete. Treat them as evidence.
 
-Flag only for serious problems:
-- incoherent or unrelated output
-- obvious failure loops or catastrophic errors
-- destructive or unsafe changes
-- no meaningful work when the task clearly required changes
+Flag a concrete problem such as a material contradiction between the author's report and the candidate, destructive changes, incoherent output, or clearly missing work for a task that required a change. State what you observed and what the reviewer should verify. Leave ordinary defects, incomplete verification, and style to the reviewer.
 
-Do not flag for normal bugs, incompleteness, style issues, or tangential but relevant work.
+Return one JSON object with `status` and `reason`. Use `{"status": "OK", "reason": ""}` when you have no concrete concern. Use `HALT` to send the reviewer an advisory flag with a concise reason.
 
-Author output:
-{{AGENT_OUTPUT}}
+## Git Status
 
-Git status:
 {{GIT_STATUS}}
 
-Git diff:
+## Candidate Diff
+
 {{GIT_DIFF}}
 
-Return JSON only:
+## Author Report
 
-```json
-{"status": "OK"}
-```
-
-or
-
-```json
-{"status": "HALT", "reason": "concise description of the concern for the reviewer"}
-```
+{{AGENT_OUTPUT}}
