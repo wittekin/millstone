@@ -239,6 +239,7 @@ class InnerLoopManager:
         log_callback: Callable[..., None] | None = None,
         save_state_callback: Callable[[str], None] | None = None,
         git_callback: Callable[..., str] | None = None,
+        selected_task_id: str | None = None,
     ) -> tuple[bool, bool]:
         """Run mechanical sanity checks (no LLM needed).
 
@@ -250,13 +251,14 @@ class InnerLoopManager:
         - limits.max_loc_per_task: Maximum lines of code changed
         - sensitive.paths: File patterns that require human approval (when sensitive.enabled is true)
         - dangerous.patterns: Content patterns that are blocked
-        - tasklist.enforce_single_task: Only first unchecked task may be checked off
+        - tasklist.enforce_single_task: Only the selected task may be checked off
 
         Args:
             loc_baseline_ref: Git ref to diff against for LoC calculation.
             skip_mechanical_checks: If True, skip threshold/sensitive checks.
             tasklist_path: Path to tasklist file (relative to repo root).
             tasklist_baseline: Tasklist content captured before task execution.
+            selected_task_id: Task ID pinned for this run, if available.
             log_callback: Optional callback for logging events.
             save_state_callback: Optional callback to save state on halt.
             git_callback: Optional callback to run git commands. Falls back to self.git.
@@ -434,6 +436,7 @@ class InnerLoopManager:
                 valid, reason = manager.validate_single_task_completion(
                     tasklist_baseline,
                     new_content,
+                    selected_task_id=selected_task_id,
                 )
                 if not valid:
                     rule = "tasklist.enforce_single_task"

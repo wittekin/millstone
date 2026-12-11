@@ -678,7 +678,7 @@ class FileTasklistProvider(TasklistProviderBase):
         return {
             "TASKLIST_READ_INSTRUCTIONS": (
                 f"Read tasks from `{self.path}`. Tasks use markdown checkboxes: "
-                "`- [ ]` pending, `- [x]` complete. Select the FIRST unchecked task."
+                "`- [ ]` pending, `- [x]` marked complete. Use the task ID or exact task text to locate a record."
             ),
             "TASKLIST_COMPLETE_INSTRUCTIONS": (
                 f"Mark exactly this one task complete in `{self.path}` and stop. "
@@ -705,7 +705,7 @@ class FileTasklistProvider(TasklistProviderBase):
 
     def _parse_tasks(self, content: str) -> list[TasklistItem]:
         """Parse all tasks from tasklist content into TasklistItem records."""
-        task_records = self._mgr.extract_all_task_ids()
+        task_records = self._mgr._task_records(self._mgr._extract_tasks(content))
         results = []
         for rec in task_records:
             checked: bool = rec["checked"]

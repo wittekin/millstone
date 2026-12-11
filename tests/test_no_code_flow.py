@@ -33,14 +33,10 @@ def make_mock_runner(temp_repo, claude_responses):
 
 def is_builder_prompt(prompt: str) -> bool:
     """Check if this is the builder/task prompt."""
-    lower = prompt.lower()
-    return "complete exactly one task" in lower or "you are the author for this task" in lower
-
-
-def is_fix_prompt(prompt: str) -> bool:
-    """Check if this is the builder fix/retry prompt."""
-    lower = prompt.lower()
-    return "address this review feedback" in lower or "feedback to address" in lower
+    return any(
+        f"<!-- prompt_name: {name} -->" in prompt
+        for name in ("tasklist_prompt.md", "task_prompt.md")
+    )
 
 
 def is_read_only_retry_prompt(prompt: str) -> bool:
@@ -51,12 +47,12 @@ def is_read_only_retry_prompt(prompt: str) -> bool:
 
 def is_reviewer_prompt(prompt: str) -> bool:
     """Check if this is the code review prompt (not sanity check)."""
-    return "review the local uncommitted changes" in prompt.lower()
+    return "<!-- prompt_name: review_prompt.md -->" in prompt
 
 
 def is_sanity_check(prompt: str) -> bool:
     """Check if this is a sanity check prompt."""
-    return "sanity check" in prompt.lower()
+    return "<!-- prompt_name: sanity_check_" in prompt
 
 
 def is_commit_prompt(prompt: str) -> bool:
@@ -95,11 +91,7 @@ class ResponseBuilder:
 
     def build(self):
         def responses(prompt, counts):
-            if (
-                is_builder_prompt(prompt)
-                or is_fix_prompt(prompt)
-                or is_read_only_retry_prompt(prompt)
-            ):
+            if is_builder_prompt(prompt) or is_read_only_retry_prompt(prompt):
                 return (self._builder_output, None)
             elif is_reviewer_prompt(prompt):
                 return self._reviewer_response

@@ -1,6 +1,4 @@
-You are the author for this task.
-
-**Task:** {{TASK}}
+Implement the pinned task.
 
 ## Task Execution Loop
 

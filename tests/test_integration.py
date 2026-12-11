@@ -46,17 +46,17 @@ def make_mock_runner(temp_repo, claude_responses):
 
 def is_builder_prompt(prompt: str) -> bool:
     """Check if this is the builder/tasklist prompt."""
-    return "complete exactly one task" in prompt.lower()
+    return "<!-- prompt_name: tasklist_prompt.md -->" in prompt
 
 
 def is_reviewer_prompt(prompt: str) -> bool:
     """Check if this is the code review prompt (not sanity check)."""
-    return "review the local uncommitted changes" in prompt.lower()
+    return "<!-- prompt_name: review_prompt.md -->" in prompt
 
 
 def is_sanity_check(prompt: str) -> bool:
     """Check if this is a sanity check prompt."""
-    return "sanity check" in prompt.lower()
+    return "<!-- prompt_name: sanity_check_" in prompt
 
 
 def is_commit_prompt(prompt: str) -> bool:
@@ -212,13 +212,8 @@ class ResponseBuilder:
         """Build the response handler function."""
         review_count = [0]
 
-        def is_fix_prompt(prompt: str) -> bool:
-            """Check if this is a fix prompt (builder addressing review feedback)."""
-            lower = prompt.lower()
-            return "address this review feedback" in lower or "feedback to address" in lower
-
         def responses(prompt, counts):
-            if is_builder_prompt(prompt) or is_fix_prompt(prompt):
+            if is_builder_prompt(prompt):
                 return (self._builder_output, self._builder_change)
             elif is_reviewer_prompt(prompt):
                 review_count[0] += 1
@@ -571,7 +566,7 @@ class TestFullFlow:
         build_count = [0]
 
         def responses(prompt, counts):
-            if is_builder_prompt(prompt) or "address this review feedback" in prompt.lower():
+            if is_builder_prompt(prompt):
                 build_count[0] += 1
                 if build_count[0] == 1:
                     return ("Implemented feature.", make_change_and_commit)
@@ -977,7 +972,7 @@ class TestSessionResumption:
                             stderr="",
                             returncode=0,
                         )
-                elif is_builder_prompt(prompt) or "address this review feedback" in prompt.lower():
+                elif is_builder_prompt(prompt):
                     make_change(temp_repo)
                     return MagicMock(
                         stdout='session_id: "abc-def-123-456"\nDone.', stderr="", returncode=0

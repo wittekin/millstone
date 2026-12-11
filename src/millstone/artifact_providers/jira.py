@@ -229,7 +229,8 @@ class JiraTasklistProvider(MCPTasklistProvider):
         return {
             "TASKLIST_READ_INSTRUCTIONS": (
                 f"Use the jira MCP to list all issues{filter_clauses}. "
-                f"Pick the first pending item (status 'To Do' or 'In Progress')."
+                "Use the issue ID to look up a specific item. "
+                "Pending issues may be in 'To Do' or 'In Progress'."
             ),
             "TASKLIST_COMPLETE_INSTRUCTIONS": (
                 "Use the jira MCP to transition exactly this one issue to 'Done'. "

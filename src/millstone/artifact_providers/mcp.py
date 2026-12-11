@@ -394,7 +394,7 @@ class MCPTasklistProvider(TasklistProviderBase):
         return {
             "TASKLIST_READ_INSTRUCTIONS": (
                 f"Use the {self._mcp_server} MCP to list all tasks"
-                f"{label_clause}{project_clause}. Pick the first pending/todo item."
+                f"{label_clause}{project_clause}. Use the task ID to look up a specific item."
             ),
             "TASKLIST_COMPLETE_INSTRUCTIONS": (
                 f"Use the {self._mcp_server} MCP to mark exactly this one task as "

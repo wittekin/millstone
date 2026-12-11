@@ -333,7 +333,7 @@ class BeadsTasklistProvider(TasklistProviderBase):
             "TASKLIST_READ_INSTRUCTIONS": (
                 f"Use the beads CLI: `bd ready --json`{(' --label ' + self._label) if self._label else ''}"
                 f" to list unblocked tasks{label_clause}. "
-                "Pick the first item; use `bd show <id>` for full details."
+                "Use `bd show <id>` for a specific task, including after it leaves the ready list."
             ),
             "TASKLIST_COMPLETE_INSTRUCTIONS": (
                 "Mark the task done with `bd close <id>`. Do not modify other issues."
