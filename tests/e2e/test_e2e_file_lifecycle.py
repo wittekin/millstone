@@ -13,7 +13,7 @@ import pytest
 from millstone.artifact_providers.tk import TkTasklistProvider
 from millstone.artifacts.models import TasklistItem, TaskStatus
 from millstone.runtime.orchestrator import Orchestrator
-from tests.e2e.conftest import StubCli
+from tests.e2e.conftest import StubCli, proposed_task
 
 # ---------------------------------------------------------------------------
 # Shared canned responses
@@ -72,14 +72,6 @@ def _write_design(repo: Path) -> None:
         f"Add type annotations to all public functions in the codebase.\n{_DESIGN_NOTE}\n",
         encoding="utf-8",
     )
-
-
-def _write_task(repo: Path) -> None:
-    """Append a single unchecked task to the tasklist."""
-    tasklist_path = repo / ".millstone" / "tasklist.md"
-    content = tasklist_path.read_text(encoding="utf-8")
-    content += f"\n- [ ] {_TASK_TITLE}\n"
-    tasklist_path.write_text(content, encoding="utf-8")
 
 
 def _make_code_change(repo: Path) -> None:
@@ -148,8 +140,7 @@ class TestFullFileProviderCycle:
         # --- Plan phase (ArtifactReviewLoop inside run_plan) ---
         stub_cli.add(
             role="author",
-            output="Tasks added.",
-            side_effect=_write_task,
+            output=proposed_task(_TASK_TITLE),
         )
         stub_cli.add(role="reviewer", output=_PLAN_REVIEW_APPROVED)
 
@@ -208,7 +199,7 @@ class TestFullFileProviderCycle:
 
         # (c) the planned task is marked complete in tasklist.md
         tasklist_content = (empty_repo / ".millstone" / "tasklist.md").read_text(encoding="utf-8")
-        assert f"- [x] {_TASK_TITLE}" in tasklist_content, (
+        assert f"- [x] **{_TASK_TITLE}**" in tasklist_content, (
             f"Expected planned task '{_TASK_TITLE}' to be completed (- [x]) "
             f"in tasklist:\n{tasklist_content}"
         )

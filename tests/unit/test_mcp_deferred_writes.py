@@ -461,12 +461,12 @@ class TestShouldStageTasks:
         assert olm._should_stage_tasks() is False
 
     def test_file_provider_with_approve_true(self, tmp_path):
-        """File providers are never staged."""
+        """Local tasks are staged independently of the live file."""
         from millstone.artifact_providers.file import FileTasklistProvider
 
         provider = FileTasklistProvider(tmp_path / "tasklist.md")
         olm = self._make_olm(tmp_path, tasklist_provider=provider, approve_plans=True)
-        assert olm._should_stage_tasks() is False
+        assert olm._should_stage_tasks() is True
 
 
 class TestIsMcpProviderStagingAware:

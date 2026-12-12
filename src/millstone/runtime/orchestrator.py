@@ -13,7 +13,9 @@ import contextlib
 import copy
 import json
 import logging
+import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -64,7 +66,9 @@ from millstone.config import (
 )
 from millstone.loops.engine import ArtifactReviewLoop, LoopResult
 from millstone.loops.inner import InnerLoopManager
+from millstone.loops.operator_checks import OperatorChecks
 from millstone.loops.outer import OuterLoopManager
+from millstone.loops.plan_draft import PlanDraft, pending_publication
 from millstone.loops.registry_adapter import LoopRegistryAdapter
 from millstone.policy.capability import CapabilityPolicyGate, CapabilityTier
 from millstone.policy.effects import EffectClass, EffectIntent, EffectPolicyGate, NoOpEffectProvider
@@ -127,6 +131,13 @@ class PreflightError(Exception):
     """Raised when pre-flight checks fail."""
 
     pass
+
+
+_EFFORT_ROLES = ("builder", "reviewer", "sanity", "analyzer", "release_eng", "sre")
+_EFFORT_LEVELS = {
+    "codex": ("none", "minimal", "low", "medium", "high", "xhigh"),
+    "antigravity": ("none", "low", "medium", "high", "xhigh", "max"),
+}
 
 
 class ConfigurationError(RuntimeError):
@@ -424,6 +435,8 @@ class Orchestrator:
         *,
         model_builder: str | None = None,
         model_reviewer: str | None = None,
+        model_analyzer: str | None = None,
+        role_efforts: dict[str, str] | None = None,
     ):
         self.max_cycles = max_cycles
         self.required_approvals = max(1, required_approvals)
@@ -662,6 +675,11 @@ class Orchestrator:
 
         # Load main configuration
         self.config = load_config(self.repo_dir)
+        self._model_analyzer = model_analyzer or self.config.get("model_analyzer")
+        self._role_efforts = {
+            role: (role_efforts or {}).get(role, self.config.get(f"effort_{role}"))
+            for role in _EFFORT_ROLES
+        }
 
         # Retry on empty response: use argument if provided, else config, else default True
         if retry_on_empty_response is not None:
@@ -758,6 +776,10 @@ class Orchestrator:
         if isinstance(tl_provider, MCPTasklistProvider):
             label_str = ", ".join(tl_provider._labels) if tl_provider._labels else "none"
             return f"{tl_provider._mcp_server} (labels: {label_str})"
+        if isinstance(tl_provider, TkTasklistProvider):
+            return f"tk {tl_provider.path} (max {self.max_tasks})"
+        if not isinstance(tl_provider, FileTasklistProvider):
+            return f"{self.config.get('tasklist_provider')} (max {self.max_tasks})"
         return f"{self.tasklist} (max {self.max_tasks})"
 
     def _get_cli_info(self) -> str:
@@ -812,8 +834,10 @@ class Orchestrator:
             if isinstance(tl_provider, MCPTasklistProvider):
                 label_str = ", ".join(tl_provider._labels) if tl_provider._labels else "none"
                 print(f"Tasklist: {tl_provider._mcp_server} (labels: {label_str})")
-            else:
+            elif isinstance(tl_provider, FileTasklistProvider):
                 print(f"Tasklist: {self.tasklist}")
+            else:
+                print(f"Tasklist: {self._get_task_source()}")
             print(f"Max tasks: {self.max_tasks}")
             if self.compact_threshold > 0:
                 print(f"Compact threshold: {self.compact_threshold}")
@@ -849,6 +873,11 @@ class Orchestrator:
                 print(f"CLI (sre): {self._cli_sre}")
         if self._model_builder is not None:
             print(f"Model (builder): {self._model_builder}")
+        if self._model_analyzer is not None:
+            print(f"Model (analyzer): {self._model_analyzer}")
+        for role, effort in self._role_efforts.items():
+            if effort is not None:
+                print(f"Effort ({role}): {effort}")
         if self._model_reviewer is not None:
             print(f"Model (reviewer): {self._model_reviewer}")
         # Show detected project type
@@ -886,6 +915,8 @@ class Orchestrator:
 
         provider = self._outer_loop_manager.tasklist_provider
 
+        if self._operator_blocked_ids():
+            return self._next_ready_task() is not None
         if isinstance(provider, FileTasklistProvider) and self._approved_task_ids is None:
             return self._tasklist_manager.has_remaining_tasks()
 
@@ -901,6 +932,21 @@ class Orchestrator:
         tasks = provider.list_tasks()
         return any(t.status in (TaskStatus.todo, TaskStatus.in_progress) for t in tasks)
 
+    def _operator_blocked_ids(self, *, announce: bool = False) -> set[str]:
+        provider = self._outer_loop_manager.tasklist_provider
+        if not isinstance(provider, (FileTasklistProvider, TkTasklistProvider)):
+            return set()
+        pending = OperatorChecks(self.work_dir).pending(provider.path)
+        blocked = set()
+        for token, gate in pending.items():
+            blocked.update(gate["blocks"])
+            if announce:
+                progress(
+                    f"Waiting for operator: {gate['action']} (blocks {', '.join(gate['blocks'])})"
+                )
+                progress(f"After verification run millstone --confirm-prerequisite {token}")
+        return blocked
+
     def _next_ready_task(self) -> TasklistItem | None:
         provider = self._outer_loop_manager.tasklist_provider
         list_ready = getattr(provider, "list_ready_tasks", None)
@@ -913,6 +959,8 @@ class Orchestrator:
                 if item.status in (TaskStatus.todo, TaskStatus.in_progress)
             )
         )
+        blocked = self._operator_blocked_ids()
+        pending = (item for item in pending if item.task_id not in blocked)
         if self._approved_task_ids is None:
             return next(iter(pending), None)
         ready_by_id = {task.task_id: task for task in pending}
@@ -925,19 +973,36 @@ class Orchestrator:
         """Create work directory and ensure it's gitignored."""
         self.work_dir.mkdir(exist_ok=True)
 
-        # Add to .gitignore if not already there
-        gitignore = self.repo_dir / ".gitignore"
-        ignore_entry = f"/{WORK_DIR_NAME}/"
-
-        if gitignore.exists():
-            content = gitignore.read_text()
-            if WORK_DIR_NAME not in content:
-                with gitignore.open("a") as f:
-                    f.write(f"\n# Dev orchestrator working directory\n{ignore_entry}\n")
-                print(f"Added {ignore_entry} to .gitignore")
-        else:
-            gitignore.write_text(f"# Dev orchestrator working directory\n{ignore_entry}\n")
-            print(f"Created .gitignore with {ignore_entry}")
+        if not (self.repo_dir / ".git").exists():
+            return
+        # Avoid spawning Git on every launch for the standard anchored rule.
+        rule = f"/{WORK_DIR_NAME}/".encode()
+        ignore = self.repo_dir / ".gitignore"
+        if ignore.is_file() and not ignore.is_symlink():
+            rules = ignore.read_bytes().splitlines()
+            if rule in rules and not any(line.startswith(b"!") for line in rules):
+                return
+        ignored = subprocess.run(
+            ["git", "check-ignore", "-q", "--", f"{WORK_DIR_NAME}/"],
+            cwd=self.repo_dir,
+            capture_output=True,
+        )
+        if ignored.returncode == 0:
+            return
+        if ignored.returncode != 1:
+            raise RuntimeError("Cannot determine whether Git ignores the Millstone work directory")
+        location = subprocess.check_output(
+            ["git", "rev-parse", "--git-path", "info/exclude"], cwd=self.repo_dir, text=True
+        ).strip()
+        exclude = self.repo_dir / location
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        with exclude.open("a+b") as stream:
+            stream.seek(0)
+            existing = stream.read()
+            if rule not in existing.splitlines():
+                if existing and not existing.endswith(b"\n"):
+                    stream.write(b"\n")
+                stream.write(rule + b"\n")
 
     def _setup_logging(self):
         """Set up run logging path (lazy - file created on first log)."""
@@ -1153,7 +1218,7 @@ class Orchestrator:
         state = self._build_state_snapshot(halt_reason)
         state.update(extra)
         state_file = self._get_state_file_path()
-        state_file.write_text(json.dumps(state, indent=2))
+        replace_project_bytes(state_file, json.dumps(state, indent=2).encode())
         self.log("state_saved", **{k: str(v) for k, v in state.items()})
 
     def save_decision_gate(self, gate: DecisionGate, *, merge_existing: bool = True) -> None:
@@ -1166,7 +1231,7 @@ class Orchestrator:
 
         state.update(self._build_state_snapshot(gate.halt_reason))
         state["decision_gate"] = gate.to_dict()
-        state_file.write_text(json.dumps(state, indent=2))
+        replace_project_bytes(state_file, json.dumps(state, indent=2).encode())
         self.log(
             "decision_gate_saved",
             gate_type=gate.gate_type,
@@ -1209,7 +1274,7 @@ class Orchestrator:
             return
         state.pop("decision_gate", None)
         state_file = self._get_state_file_path()
-        state_file.write_text(json.dumps(state, indent=2))
+        replace_project_bytes(state_file, json.dumps(state, indent=2).encode())
         self.log("decision_gate_cleared")
 
     def has_pending_decision_gate(self) -> bool:
@@ -1241,7 +1306,7 @@ class Orchestrator:
             "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             **kwargs,
         }
-        state_file.write_text(json.dumps(state, indent=2))
+        replace_project_bytes(state_file, json.dumps(state, indent=2).encode())
         self.log(
             "outer_loop_checkpoint_saved", stage=stage, **{k: str(v) for k, v in kwargs.items()}
         )
@@ -1279,7 +1344,7 @@ class Orchestrator:
             state["session_id"] = None  # Legacy key
 
             # Write back updated state
-            state_file.write_text(json.dumps(state, indent=2))
+            replace_project_bytes(state_file, json.dumps(state, indent=2).encode())
             self.log("sessions_cleared", had_sessions=str(had_sessions))
 
             # Also clear in-memory session IDs
@@ -1829,6 +1894,7 @@ class Orchestrator:
         role: str = "default",
         output_schema: str | None = None,
         cwd: Path | None = None,
+        read_only: bool = False,
     ) -> str:
         """Run an agent with a prompt and return its output."""
         self._last_agent_session_id = None
@@ -1839,6 +1905,7 @@ class Orchestrator:
                 "author": self._model_builder,
                 "builder": self._model_builder,
                 "reviewer": self._model_reviewer,
+                "analyzer": self._model_analyzer,
             }.get(canonical_role)
 
         # Determine if we should use specialized run_claude method
@@ -1856,9 +1923,24 @@ class Orchestrator:
 
         def execute_run(p: str, r: str | None) -> CLIResult:
             kwargs: dict[str, Any] = {}
+            effort_role = "builder" if canonical_role == "author" else canonical_role
+            effort = self._role_efforts.get(effort_role)
+            if effort is not None:
+                allowed = _EFFORT_LEVELS.get(cli_name)
+                if not allowed:
+                    raise ConfigurationError(f"effort_{effort_role} is unsupported by {cli_name}")
+                if effort not in allowed:
+                    raise ConfigurationError(
+                        f"Invalid effort_{effort_role} for {cli_name}. Choose from {', '.join(allowed)}"
+                    )
+                kwargs["effort"] = effort
             if r is not None:
                 kwargs["resume"] = r
-            if (
+            if read_only:
+                if cli_name not in {"codex", "claude", "antigravity"}:
+                    raise ConfigurationError(f"Read-only planning unsupported by {cli_name}")
+                kwargs["read_only"] = True
+            elif (
                 cli_name == "codex"
                 and canonical_role == "author"
                 and self.profile.capability_tier != CapabilityTier.C0_READ_ONLY
@@ -1995,6 +2077,7 @@ class Orchestrator:
         output_schema: str | None = None,
         schema_work_dir: str | None = None,
         cwd: Path | None = None,
+        read_only: bool = False,
     ) -> CLIResult:
         """Run Claude CLI agent and return full result object.
 
@@ -2017,6 +2100,7 @@ class Orchestrator:
                 cwd=str(cwd or self.repo_dir),
                 output_schema=output_schema,
                 schema_work_dir=schema_work_dir,
+                **({"read_only": True} if read_only else {}),
             )
             # Track tokens for production path
             self._task_tokens_in += len(prompt) // 4
@@ -2965,8 +3049,6 @@ class Orchestrator:
                     )
                 provider.invalidate_cache()
                 tasks = provider.list_tasks()
-                from millstone.artifacts.models import TaskStatus
-
                 for t in tasks:
                     if t.status == TaskStatus.done:
                         completed_count += 1
@@ -2988,7 +3070,26 @@ class Orchestrator:
                 "dependencies": [],
                 "suggested_order": [],
             }
-        # Delegates to TasklistManager
+        if not isinstance(provider, FileTasklistProvider):
+            tasks = provider.list_tasks()
+            held = self._operator_blocked_ids(announce=True)
+            done = sum(t.status == TaskStatus.done for t in tasks)
+            blocked = sum(
+                t.status == TaskStatus.blocked
+                or (t.task_id in held and t.status != TaskStatus.done)
+                for t in tasks
+            )
+            ready = len(tasks) - blocked - done
+            print(f"Tasklist: {self._get_task_source()}")
+            print(f"Ready: {ready} | Blocked: {blocked} | Closed: {done}")
+            return {
+                "total_count": len(tasks),
+                "pending_count": len(tasks) - done,
+                "completed_count": done,
+                "ready_count": ready,
+                "blocked_count": blocked,
+            }
+        self._operator_blocked_ids(announce=True)
         return self._tasklist_manager.analyze_tasklist(
             estimate_time_callback=self.estimate_remaining_time,
             log_callback=self.log,
@@ -3396,21 +3497,59 @@ class Orchestrator:
             old_content, new_content, new_task_ids=new_task_ids
         )
 
-    def run_plan(self, design_path: str) -> dict:
+    def _run_plan_agent(self, prompt: str, *, role: str, **kwargs: Any) -> str:
+        """Give each planning turn a disposable source snapshot and no write tools."""
+        with tempfile.TemporaryDirectory(prefix="millstone-plan-") as directory:
+            snapshot = Path(directory)
+            tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=self.repo_dir)
+            for name in os.fsdecode(tracked).split("\0"):
+                if not name:
+                    continue
+                source = self.repo_dir / name
+                if not source.is_file() or source.resolve() != source.absolute():
+                    continue
+                target = snapshot / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, target)
+            subprocess.run(["git", "init", "--quiet"], cwd=snapshot, check=True)
+            return self.run_agent(prompt, role=role, cwd=snapshot, read_only=True, **kwargs)
+
+    def run_plan(self, design_path: str, *, draft_id: str | None = None) -> dict:
         # Delegates to OuterLoopManager
         self._capability_gate.assert_permitted(CapabilityTier.C1_LOCAL_WRITE)
-        return self._outer_loop_manager.run_plan(
+        live = self._outer_loop_manager.tasklist_provider
+        draft = None
+        if isinstance(live, FileTasklistProvider) and not live.path.exists():
+            return {
+                "success": False,
+                "tasks_added": 0,
+                "error": f"Tasklist file not found: {live.path}",
+            }
+        if isinstance(live, (TkTasklistProvider, FileTasklistProvider)):
+            for cli_name in (self._cli_builder, self._cli_reviewer):
+                if cli_name not in {"codex", "antigravity", "claude"}:
+                    raise ConfigurationError(f"Read-only planning unsupported by {cli_name}")
+            if draft_id is None:
+                draft = PlanDraft.create(self.work_dir, live)
+            else:
+                if not re.fullmatch("[0-9a-f]{32}", draft_id):
+                    raise ValueError("Invalid plan draft ID")
+                draft = PlanDraft(self.work_dir / "plans" / draft_id, live)
+        agent = self._run_plan_agent if draft else self.run_agent
+        result = self._outer_loop_manager.run_plan(
+            draft=draft,
             design_path=design_path,
             load_prompt_callback=self.load_prompt,
-            run_agent_callback=lambda p, schema_work_dir=None, **k: self.run_agent(
-                p, role="author", **k
-            ),
-            reviewer_callback=lambda p, schema_work_dir=None, **k: self.run_agent(
-                p, role="reviewer", **k
-            ),
+            run_agent_callback=lambda p, schema_work_dir=None, **k: agent(p, role="author", **k),
+            reviewer_callback=lambda p, schema_work_dir=None, **k: agent(p, role="reviewer", **k),
             log_callback=self.log,
             task_constraints=self.task_constraints,
         )
+
+        if draft and draft_id is None and result.get("success") and not self.approve_plans:
+            draft.publish(result["draft_digest"], result["approved_task_ids"])
+            result["staged"] = False
+        return result
 
     def _persist_pending_mcp_syncs(self, pending_syncs: list[dict]) -> None:
         """Write updated pending_mcp_syncs back to state.json.
@@ -3430,7 +3569,7 @@ class Orchestrator:
         else:
             outer["pending_mcp_syncs"] = pending_syncs
         state["outer_loop"] = outer
-        state_file.write_text(json.dumps(state, indent=2))
+        replace_project_bytes(state_file, json.dumps(state, indent=2).encode())
 
     def _clear_pending_mcp_syncs(self) -> None:
         """Remove pending_mcp_syncs from state.json after successful sync."""
@@ -3443,7 +3582,7 @@ class Orchestrator:
         outer = state.get("outer_loop", {})
         outer.pop("pending_mcp_syncs", None)
         state["outer_loop"] = outer
-        state_file.write_text(json.dumps(state, indent=2))
+        replace_project_bytes(state_file, json.dumps(state, indent=2).encode())
 
     def _sync_pending_mcp_writes(self, pending_syncs: list[dict]) -> None:
         """Process pending MCP syncs from a previous run's staging files.
@@ -3481,6 +3620,23 @@ class Orchestrator:
                     "manually deleted — check .millstone/state.json and clear "
                     "pending_mcp_syncs if the sync is no longer needed."
                 )
+
+            if sync_type == "local_tasks":
+                live = self._outer_loop_manager.tasklist_provider
+                if (
+                    not isinstance(live, (FileTasklistProvider, TkTasklistProvider))
+                    or staging_path.resolve().parent != (self.work_dir / "plans").resolve()
+                ):
+                    raise ValueError("Local planning provider or staging location changed")
+                draft = PlanDraft(staging_path, live)
+                ids = entry["approved_task_ids"]
+                try:
+                    draft.publish(entry["draft_digest"], ids)
+                except (ValueError, OSError) as exc:
+                    raise PreflightError(f"Cannot publish approved tasks: {exc}") from exc
+                entry["task_id_map"] = {key: key for key in ids}
+                progress(f"Published {len(ids)} approved tasks.")
+                continue
 
             # Stale sync warning (>24h)
             created_at = entry.get("created_at", "")
@@ -3586,7 +3742,6 @@ class Orchestrator:
                     f"staging directory archived to {archived_path}"
                 )
             elif sync_type == "tasks":
-                from millstone.artifact_providers.file import FileTasklistProvider
                 from millstone.artifact_providers.mcp import MCPTasklistProvider
 
                 task_provider = self._outer_loop_manager.tasklist_provider
@@ -3676,10 +3831,12 @@ class Orchestrator:
                 "approve_opportunities": self.approve_opportunities,
                 "approve_designs": self.approve_designs,
                 "approve_plans": self.approve_plans,
+                "no_approve": self.no_approve,
                 "review_designs": self.review_designs,
             }
             pipeline = build_resume_pipeline(checkpoint, self, resume_config)
-            executor = PipelineExecutor(pipeline, self, enforce_gates=enforce_gates)
+            # Resuming approves only the stage already shown to the operator.
+            executor = PipelineExecutor(pipeline, self, enforce_gates=True)
             # The execute stage re-enters run(). This invocation has already
             # loaded the pipeline checkpoint, so the inner loop must not replay it.
             was_continuing = self.continue_run
@@ -3689,7 +3846,13 @@ class Orchestrator:
             finally:
                 self.continue_run = was_continuing
             saved = self.load_state() if result == 0 and not enforce_gates else None
-            if result == 0 and not enforce_gates and not (saved or {}).get("approved_task_ids"):
+            saved_stage = ((saved or {}).get("outer_loop") or {}).get("stage")
+            if (
+                result == 0
+                and not enforce_gates
+                and saved_stage in (None, stage)
+                and not (saved or {}).get("approved_task_ids")
+            ):
                 self.clear_state()
             return result
 
@@ -3734,26 +3897,18 @@ class Orchestrator:
             if not plan_result.get("success"):
                 return 1
             # Respect approve_plans gate when enforcement is active
-            if enforce_gates and self.approve_plans:
+            if (enforce_gates or plan_result.get("draft_digest")) and self.approve_plans:
                 progress("")
                 progress("=" * 60)
-                progress("APPROVAL GATE: Tasks added to tasklist")
+                progress("APPROVAL GATE: Review proposed tasks before publication")
                 progress("=" * 60)
                 progress("")
-                progress("Review the new tasks, then re-run to execute:")
-                progress("  millstone")
+                progress("After reviewing the proposed tasks, run millstone --continue.")
                 progress("")
                 progress("Or run with --no-approve for fully autonomous operation.")
                 plan_pending_syncs: list[dict] = []
                 if plan_result.get("staged"):
-                    plan_pending_syncs.append(
-                        {
-                            "type": "tasks",
-                            "staging_file": plan_result["staging_file"],
-                            "last_synced_index": 0,
-                            "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                        }
-                    )
+                    plan_pending_syncs.append(pending_publication(plan_result))
                 self.save_outer_loop_checkpoint(
                     "plan_complete",
                     design_path=design_ref,
@@ -3769,26 +3924,18 @@ class Orchestrator:
             if not plan_result.get("success"):
                 return 1
             # Respect approve_plans gate when enforcement is active
-            if enforce_gates and self.approve_plans:
+            if (enforce_gates or plan_result.get("draft_digest")) and self.approve_plans:
                 progress("")
                 progress("=" * 60)
-                progress("APPROVAL GATE: Tasks added to tasklist")
+                progress("APPROVAL GATE: Review proposed tasks before publication")
                 progress("=" * 60)
                 progress("")
-                progress("Review the new tasks, then re-run to execute:")
-                progress("  millstone")
+                progress("After reviewing the proposed tasks, run millstone --continue.")
                 progress("")
                 progress("Or run with --no-approve for fully autonomous operation.")
                 design_plan_pending_syncs: list[dict] = []
                 if plan_result.get("staged"):
-                    design_plan_pending_syncs.append(
-                        {
-                            "type": "tasks",
-                            "staging_file": plan_result["staging_file"],
-                            "last_synced_index": 0,
-                            "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                        }
-                    )
+                    design_plan_pending_syncs.append(pending_publication(plan_result))
                 self.save_outer_loop_checkpoint(
                     "plan_complete",
                     design_path=outer.get("design_path", ""),
@@ -3803,6 +3950,9 @@ class Orchestrator:
 
         elif stage == "plan_complete":
             self.clear_state()
+            for entry in outer.get("pending_mcp_syncs") or []:
+                if entry.get("type") == "local_tasks":
+                    return self.run_approved_plan(entry["approved_task_ids"])
             return self.run()
 
         else:
@@ -4207,6 +4357,8 @@ class Orchestrator:
                 if selected.raw:
                     self._selected_task_line = f"- [ ] {selected.raw.splitlines()[0]}"
 
+        if not self.task and self._current_task_id in self._operator_blocked_ids():
+            return False
         self._selected_task_title = self.current_task_title
         self._current_task_text = task_text
         self._get_selected_task_item()
@@ -5215,7 +5367,7 @@ class Orchestrator:
                     pending_syncs = outer.get("pending_mcp_syncs")
                     if pending_syncs:
                         self._sync_pending_mcp_writes(pending_syncs)
-                    # --continue is explicit user approval, so skip gates.
+                    # --continue acknowledges the current checkpoint only.
                     result = self._resume_from_stage(stage, outer, enforce_gates=False)
                     if result is not None:
                         self._print_run_summary(
@@ -5373,6 +5525,7 @@ class Orchestrator:
                 )
                 if not review_pending and not self.has_remaining_tasks():
                     remaining = self._remaining_count()
+                    self._operator_blocked_ids(announce=True)
                     if (
                         self._approved_task_ids is not None
                         and isinstance(remaining, int)
@@ -5498,9 +5651,13 @@ class Orchestrator:
 
 
 def main():
+    # Preserve the selected encoding and escape only characters the sink cannot represent.
+    for stream in (sys.stdout, sys.stderr):
+        if getattr(stream, "errors", None) == "strict" and hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
     try:
         _main()
-    except PolicyConfigError as exc:
+    except (PolicyConfigError, ConfigurationError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
 
@@ -5835,6 +5992,19 @@ Remote backlog scoping (Jira / Linear / GitHub):
         metavar="MODEL",
         help="Model ID for the builder CLI. Defaults to the CLI's configured model.",
     )
+    parser.add_argument(
+        "--model-analyzer",
+        default=config.get("model_analyzer"),
+        metavar="MODEL",
+        help="Model for the analyzer CLI.",
+    )
+    for role in _EFFORT_ROLES:
+        parser.add_argument(
+            "--effort-" + role.replace("_", "-"),
+            default=config.get(f"effort_{role}"),
+            metavar="LEVEL",
+            help=f"Reasoning effort for {role} (Codex or Antigravity).",
+        )
     parser.add_argument(
         "--model-reviewer",
         default=config.get("model_reviewer"),
@@ -6187,7 +6357,20 @@ Remote backlog scoping (Jira / Linear / GitHub):
         action="store_true",
         help="Force overwrite of existing .millstone/config.toml when using --init.",
     )
+    parser.add_argument(
+        "--confirm-prerequisite",
+        metavar="ID",
+        help="Record completion of one verified operator prerequisite and exit.",
+    )
     args = parser.parse_args()
+    role_efforts = {role: getattr(args, f"effort_{role}") for role in _EFFORT_ROLES}
+    if args.confirm_prerequisite:
+        try:
+            action = OperatorChecks(Path.cwd() / WORK_DIR_NAME).confirm(args.confirm_prerequisite)
+        except ValueError as exc:
+            parser.error(str(exc))
+        print(f"Confirmed prerequisite: {action}")
+        return
 
     # Handle --init: scaffold project and exit (before any tasklist checks)
     if args.init:
@@ -6366,6 +6549,7 @@ Remote backlog scoping (Jira / Linear / GitHub):
         # Orchestrator needs tasklist path to analyze
         orchestrator = Orchestrator(
             tasklist=args.tasklist,
+            max_tasks=args.max_tasks,
             dry_run=False,
             quiet=True,  # Suppress startup banner for utility command
             log_verbosity=log_verbosity,
@@ -6397,6 +6581,8 @@ Remote backlog scoping (Jira / Linear / GitHub):
             dry_run=False,
             cli=args.cli,
             cli_analyzer=args.cli_analyzer,
+            model_analyzer=args.model_analyzer,
+            role_efforts=role_efforts,
             log_verbosity=log_verbosity,
             log_diff_mode=log_diff_mode,
             verbose_header=verbose_header,
@@ -6412,6 +6598,7 @@ Remote backlog scoping (Jira / Linear / GitHub):
     if args.review_design:
         # Minimal orchestrator for review-design - just needs work directory
         orchestrator = Orchestrator(
+            role_efforts=role_efforts,
             task="review-design",  # Dummy task to avoid tasklist requirement
             dry_run=False,
             profile=config.get("profile", "dev_implementation"),
@@ -6509,6 +6696,8 @@ Remote backlog scoping (Jira / Linear / GitHub):
                 model_reviewer=args.model_reviewer,
                 cli_sanity=args.cli_sanity,
                 cli_analyzer=args.cli_analyzer,
+                model_analyzer=args.model_analyzer,
+                role_efforts=role_efforts,
                 codex_yolo=args.codex_yolo,
                 log_verbosity=log_verbosity,
                 log_diff_mode=log_diff_mode,
@@ -6536,6 +6725,8 @@ Remote backlog scoping (Jira / Linear / GitHub):
                 model_builder=args.model_builder,
                 model_reviewer=args.model_reviewer,
                 cli_analyzer=args.cli_analyzer,
+                model_analyzer=args.model_analyzer,
+                role_efforts=role_efforts,
                 cli_sanity=args.cli_sanity,
                 codex_yolo=args.codex_yolo,
                 log_verbosity=log_verbosity,
@@ -6658,6 +6849,8 @@ Remote backlog scoping (Jira / Linear / GitHub):
         model_reviewer=args.model_reviewer,
         cli_sanity=args.cli_sanity,
         cli_analyzer=args.cli_analyzer,
+        model_analyzer=args.model_analyzer,
+        role_efforts=role_efforts,
         cli_release_eng=args.cli_release_eng,
         cli_sre=args.cli_sre,
         codex_yolo=args.codex_yolo,

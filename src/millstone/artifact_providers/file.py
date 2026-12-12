@@ -27,7 +27,7 @@ from millstone.artifacts.models import (
     TaskStatus,
 )
 from millstone.artifacts.tasklist import TasklistManager
-from millstone.utils import read_project_text
+from millstone.utils import progress, read_project_text
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -386,6 +386,20 @@ class FileOpportunityProvider(OpportunityProviderBase):
 # ---------------------------------------------------------------------------
 
 
+def _design_status(value: str) -> DesignStatus:
+    """Recognize a bare state or a signed, dated annotation without accepting qualifiers."""
+    match = re.fullmatch(
+        r"([a-z]+)(?:\s+\([^(),\n]+,\s*\d{4}-\d{2}-\d{2}\))?", value.strip().lower()
+    )
+    if match:
+        try:
+            return DesignStatus(match[1])
+        except ValueError:
+            pass
+    progress(f"Warning: Unrecognized design status {value!r}. Treating it as unreviewed.")
+    return DesignStatus.draft
+
+
 class FileDesignProvider(DesignProviderBase):
     """File-backed DesignProvider reading/writing files under a configured directory.
 
@@ -439,6 +453,12 @@ class FileDesignProvider(DesignProviderBase):
             raise FileNotFoundError(f"design file not found: {f}")
         content = read_project_text(f)
 
+        for line in content.splitlines():
+            existing = re.match(r"^(?:- \*\*status\*\*: |Status: )(.+)$", line)
+            if existing and _design_status(existing[1]) == status and status != DesignStatus.draft:
+                return  # Preserve the approver and date on an idempotent update.
+            if line.strip() == "---":
+                break
         # Canonical format: - **status**: <value>
         canonical_pat = re.compile(r"^(- \*\*status\*\*: )(.+)$", re.MULTILINE)
         if canonical_pat.search(content):
@@ -486,10 +506,7 @@ class FileDesignProvider(DesignProviderBase):
         design_id = meta.get("design_id", stem)
         title = meta.get("title", stem)
         status_str = meta.get("status", "draft").lower()
-        try:
-            status = DesignStatus(status_str)
-        except ValueError:
-            status = DesignStatus.draft
+        status = _design_status(status_str)
 
         opportunity_ref = meta.get("opportunity_ref") or None
 
@@ -517,10 +534,7 @@ class FileDesignProvider(DesignProviderBase):
             m = re.match(r"^Status:\s*(.+)", line, re.IGNORECASE)
             if m:
                 status_str = m.group(1).strip().lower()
-                try:
-                    status = DesignStatus(status_str)
-                except ValueError:
-                    status = DesignStatus.draft
+                status = _design_status(status_str)
 
         return Design(
             design_id=stem,

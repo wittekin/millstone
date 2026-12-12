@@ -6,6 +6,23 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+## [0.6.34] - 2026-12-12
+
+### Changed
+
+- Keep tk and Markdown plan drafts private until required approvals pass. Validate proposed tasks before writing tickets and resume interrupted publication without replacing unrelated work.
+- Run local planning and review in disposable source snapshots. This requires Codex, Claude or Antigravity. Custom local planning prompts should retain the provider instructions for structured proposals.
+- Separate builder tasks from operator prerequisites and post-release checks. Inspect pending checks with `--status` and acknowledge a verified prerequisite with `--confirm-prerequisite <ID>`.
+
+### Added
+
+- Select an analyzer model and configure reasoning effort by role for Codex and Antigravity.
+
+### Fixed
+
+- Return invalid ticket statuses to the planner for correction. Preserve recognized dated design approvals and warn on ambiguous status values.
+- Report the active tk queue and its task counts, handle legacy Windows output encodings and keep routine startup changes out of tracked `.gitignore` files.
+
 ## [0.6.33] - 2026-12-12
 
 ### Changed

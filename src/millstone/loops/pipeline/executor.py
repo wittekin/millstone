@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from millstone.artifacts.models import Opportunity, OpportunityStatus
 from millstone.loops.pipeline.pipeline import PipelineDefinition
 from millstone.loops.pipeline.stage import HandoffKind, StageItem, StageResult
+from millstone.loops.pipeline.stages import PlanStage
 from millstone.runtime.decision_gate import DECISION_GATE_EXIT_CODE, DecisionGateHalt
 from millstone.utils import progress
 
@@ -101,7 +102,10 @@ class PipelineExecutor:
         self._stage_names = [s.name for s in self.pipeline.stages]
 
         # Validate pipeline
-        errors = self.pipeline.validate()
+        final_plan = (
+            resume_from and resume_from.completed_stage == "plan" and not self.pipeline.stages
+        )
+        errors = [] if final_plan else self.pipeline.validate()
         if errors:
             for e in errors:
                 progress(f"Pipeline validation error: {e}")
@@ -117,9 +121,12 @@ class PipelineExecutor:
 
         # Determine starting point
         partial_outputs: list[StageItem] = []
+        pending = []
         if resume_from:
             # Sync any pending MCP writes from the checkpoint
-            if resume_from.pending_mcp_syncs:
+            if resume_from.completed_stage == "plan_partial":
+                pending = resume_from.pending_mcp_syncs
+            elif resume_from.pending_mcp_syncs:
                 self.orchestrator._sync_pending_mcp_writes(  # noqa: SLF001
                     resume_from.pending_mcp_syncs
                 )
@@ -159,6 +166,18 @@ class PipelineExecutor:
 
             progress(f"Pipeline stage: {stage.name}")
 
+            if isinstance(stage, PlanStage) and stage.prepare(current_items):
+                self._save_checkpoint(
+                    PipelineCheckpoint(
+                        completed_stage="plan_partial",
+                        stage_index=i,
+                        items=self._serialize_items(current_items),
+                        pipeline_stages=self._stage_names,
+                        partial_outputs=self._serialize_items(partial_outputs),
+                        pending_mcp_syncs=pending,
+                    )
+                )
+
             # Execute stage
             try:
                 result = stage.execute(current_items)
@@ -176,6 +195,9 @@ class PipelineExecutor:
                 self.orchestrator._print_decision_gate(exc.gate)  # noqa: SLF001
                 return DECISION_GATE_EXIT_CODE
 
+            if pending:
+                result.pending_mcp_syncs = [*pending, *result.pending_mcp_syncs]
+                pending = []
             if not result.success:
                 # Always save a failure checkpoint so --continue can resume
                 # with preserved inputs, pipeline shape, and injected text.
@@ -225,7 +247,10 @@ class PipelineExecutor:
             if (
                 stage.name == "plan"
                 and result.pending_mcp_syncs
-                and i + 1 < len(self.pipeline.stages)
+                and (
+                    i + 1 < len(self.pipeline.stages)
+                    or any(e["type"] == "local_tasks" for e in result.pending_mcp_syncs)
+                )
             ):
                 checkpoint = PipelineCheckpoint(
                     completed_stage=stage.name,
@@ -238,6 +263,8 @@ class PipelineExecutor:
                 self.orchestrator._sync_pending_mcp_writes(checkpoint.pending_mcp_syncs)  # noqa: SLF001
                 self._remap_published_tasks(checkpoint)
                 current_items = self._deserialize_items(checkpoint.items)
+                if i + 1 == len(self.pipeline.stages):
+                    self.orchestrator.clear_state()
 
         return 0
 

@@ -26,7 +26,7 @@ import pytest
 from millstone import orchestrate
 from millstone.config import DEFAULT_CONFIG
 from millstone.runtime.orchestrator import Orchestrator
-from tests.e2e.conftest import StubCli
+from tests.e2e.conftest import StubCli, proposed_task
 
 # ---------------------------------------------------------------------------
 # Shared canned responses (same as other E2E tests)
@@ -45,14 +45,6 @@ _DESIGN_REVIEW_APPROVED = '{"verdict": "APPROVED", "strengths": [], "issues": []
 # ---------------------------------------------------------------------------
 # Side-effect helpers
 # ---------------------------------------------------------------------------
-
-
-def _write_task(repo: Path) -> None:
-    """Append a single unchecked task to the tasklist."""
-    tasklist_path = repo / ".millstone" / "tasklist.md"
-    content = tasklist_path.read_text()
-    content += "\n- [ ] Stub task from plan\n"
-    tasklist_path.write_text(content)
 
 
 def _make_code_change(repo: Path) -> None:
@@ -127,7 +119,7 @@ class TestPlanCompleteHappyPath:
         (temp_repo / ".millstone" / "tasklist.md").write_text("# Tasklist\n\n")
 
         # Plan phase: author writes task to tasklist
-        stub_cli.add(role="author", output="Tasks added.", side_effect=_write_task)
+        stub_cli.add(role="author", output=proposed_task())
         stub_cli.add(role="reviewer", output=_PLAN_REVIEW_APPROVED)
 
         # Inner-loop build/review
@@ -159,7 +151,7 @@ class TestPlanCompleteHappyPath:
 
         # The planned task must be completed
         tasklist = (temp_repo / ".millstone" / "tasklist.md").read_text()
-        assert "- [x] Stub task from plan" in tasklist, (
+        assert "- [x] **Stub task from plan**" in tasklist, (
             f"Expected planned task to be completed:\n{tasklist}"
         )
 
@@ -182,7 +174,7 @@ class TestDesignCompleteHappyPath:
         stub_cli.add(role="reviewer", output=_DESIGN_REVIEW_APPROVED)
 
         # Plan phase: author writes the task and the reviewer returns plan review JSON.
-        stub_cli.add(role="author", output="Tasks added.", side_effect=_write_task)
+        stub_cli.add(role="author", output=proposed_task())
         stub_cli.add(role="reviewer", output=_PLAN_REVIEW_APPROVED)
 
         # Inner-loop build/review.
@@ -220,7 +212,7 @@ class TestDesignCompleteHappyPath:
 
         # The planned task must be completed.
         tasklist = (temp_repo / ".millstone" / "tasklist.md").read_text()
-        assert "- [x] Stub task from plan" in tasklist, (
+        assert "- [x] **Stub task from plan**" in tasklist, (
             f"Expected planned task to be completed:\n{tasklist}"
         )
 

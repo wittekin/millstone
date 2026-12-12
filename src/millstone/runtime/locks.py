@@ -10,14 +10,13 @@ from typing import TextIO
 if sys.platform != "win32":
     import fcntl
 else:
+    import msvcrt
+
     fcntl = None  # type: ignore[assignment]
 
 
 class AdvisoryLock:
-    """File-based advisory lock using POSIX fcntl/lockf.
-
-    On Windows the lock is a no-op (parallel worktree support is POSIX-only).
-    """
+    """Cross-process advisory lock on the first byte of a dedicated lock file."""
 
     def __init__(self, path: Path, timeout: float = 30.0, poll_interval: float = 0.05):
         self.path = Path(path)
@@ -27,9 +26,6 @@ class AdvisoryLock:
 
     def acquire(self) -> None:
         """Acquire an exclusive lock, waiting up to timeout seconds."""
-        if fcntl is None:
-            return  # no-op on Windows
-
         if self._fh is not None:
             return
 
@@ -40,7 +36,11 @@ class AdvisoryLock:
         try:
             while True:
                 try:
-                    fcntl.lockf(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fh.seek(0)
+                    if sys.platform == "win32":
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                    else:
+                        fcntl.lockf(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB, 1)
                     self._fh = fh
                     return
                 except BlockingIOError:
@@ -60,15 +60,15 @@ class AdvisoryLock:
 
     def release(self) -> None:
         """Release the lock (idempotent)."""
-        if fcntl is None:
-            return  # no-op on Windows
-
         fh = self._fh
         if fh is None:
             return
         try:
             with suppress(OSError):
-                fcntl.lockf(fh.fileno(), fcntl.LOCK_UN)
+                if sys.platform == "win32":
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.lockf(fh.fileno(), fcntl.LOCK_UN, 1)
         finally:
             try:
                 fh.close()

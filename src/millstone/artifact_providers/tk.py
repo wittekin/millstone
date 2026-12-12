@@ -76,7 +76,9 @@ class _Ticket:
         if not title.startswith("# ") or not title[2:].strip():
             raise ValueError(f"Missing tk ticket title in {path}")
         if fields.get("status") not in _STATUS_FROM_TK:
-            raise ValueError(f"Invalid tk ticket status in {path}")
+            raise ValueError(
+                f"Invalid tk ticket status in {path}: expected open, in_progress or closed. Use deps for blocking."
+            )
         return cls(path, header, fields, title[2:], body)
 
     def values(self, key: str) -> set[str]:
@@ -156,11 +158,21 @@ class TkTasklistProvider(TasklistProviderBase):
         tickets_dir = options.get("tickets_dir") or os.environ.get("TICKETS_DIR") or ".tickets"
         return cls(repo_dir / tickets_dir, filters=options.get("filter"))
 
+    def for_draft(self, path: Path) -> TkTasklistProvider:
+        return TkTasklistProvider(
+            path, filters={"labels": self._labels, "assignees": self._assignees}
+        )
+
     def _tickets(self) -> dict[str, _Ticket]:
         tickets = {}
+        pending = self.path / ".millstone-publishing"
+        if pending.exists():
+            raise ValueError("Incomplete tk publication. Resume the approved plan with --continue.")
         for path in self.path.glob("*.md"):
             if ticket := _Ticket.read(path):
                 tickets[path.stem] = ticket
+        if pending.exists():
+            raise ValueError("tk publication in progress. Retry after it finishes.")
         return tickets
 
     def _matches_filter(self, ticket: _Ticket) -> bool:
@@ -236,7 +248,31 @@ class TkTasklistProvider(TasklistProviderBase):
         ticket = tickets.get(task_id)
         return self._to_item(ticket, self._closed_ids(tickets)) if ticket else None
 
-    def append_tasks(self, tasks: list[TasklistItem]) -> None:
+    def write_candidate(
+        self, key: str, title: str, body: str, priority: int, deps: list[str]
+    ) -> None:
+        """Serialize a validated planning record with native priority and dependencies."""
+        if not _TICKET_ID.fullmatch(key) or any(not _TICKET_ID.fullmatch(d) for d in deps):
+            raise ValueError("Invalid tk ID")
+        fields = self._metadata_parser._parse_task_metadata(body)
+        self.append_tasks(
+            [
+                TasklistItem(
+                    key,
+                    title,
+                    TaskStatus.todo,
+                    raw=body,
+                    dependency_ids=deps,
+                    tests=fields.get("tests"),
+                    risk=fields.get("risk"),
+                    criteria=fields.get("criteria"),
+                    context=fields.get("context"),
+                )
+            ],
+            priority=priority,
+        )
+
+    def append_tasks(self, tasks: list[TasklistItem], *, priority: int = 2) -> None:
         for task in tasks:
             task.validate()
             _native_status(task.status)
@@ -251,7 +287,7 @@ class TkTasklistProvider(TasklistProviderBase):
             title = " ".join(task.title.splitlines()).strip()
             content = (
                 f"---\nid: {task.task_id}\nstatus: {_native_status(task.status)}\n"
-                f"deps: []\nlinks: []\ncreated: {created}\ntype: task\npriority: 2\n"
+                f"deps: [{', '.join(task.dependency_ids)}]\nlinks: []\ncreated: {created}\ntype: task\npriority: {priority}\n"
                 f"{assignee}{tags}---\n# {title}\n{_updated_body(task, task.raw or '')}"
             )
             path = self.path / f"{task.task_id}.md"

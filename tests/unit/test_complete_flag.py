@@ -82,7 +82,7 @@ class TestPlanCompleteFlag:
         assert exc_info.value.code == 0
         mock_run.assert_not_called()
         captured = capsys.readouterr()
-        assert "APPROVAL GATE: Tasks added to tasklist" in captured.out
+        assert "APPROVAL GATE: Review proposed tasks before publication" in captured.out
 
     def test_no_approve_skips_gate_and_runs(self, tmp_path, monkeypatch):
         """--plan --complete --no-approve skips the plans gate and executes tasks."""
@@ -288,7 +288,7 @@ class TestDesignCompleteFlag:
         mock_plan.assert_called_once()
         mock_run.assert_not_called()
         captured = capsys.readouterr()
-        assert "APPROVAL GATE: Tasks added to tasklist" in captured.out
+        assert "APPROVAL GATE: Review proposed tasks before publication" in captured.out
 
     def test_without_complete_flag_exits_after_design(self):
         """--design without --complete exits 0 after design without chaining to plan."""

@@ -1081,13 +1081,13 @@ class TestOrchestratorCLIIntegration:
         """run_agent retries once when response is empty."""
         from millstone.runtime.orchestrator import Orchestrator
 
+        orch = Orchestrator(task="test", cli="claude", retry_on_empty_response=True)
         with patch("subprocess.run") as mock_run:
             # First call returns empty, second call returns valid output
             mock_run.side_effect = [
                 MagicMock(returncode=0, stdout="", stderr=""),  # Empty response
                 MagicMock(returncode=0, stdout="valid output", stderr=""),  # Retry succeeds
             ]
-            orch = Orchestrator(task="test", cli="claude", retry_on_empty_response=True)
             try:
                 output = orch.run_agent("test prompt", role="builder")
                 assert "valid output" in output
@@ -1101,12 +1101,12 @@ class TestOrchestratorCLIIntegration:
         """run_agent retries when response is whitespace-only."""
         from millstone.runtime.orchestrator import Orchestrator
 
+        orch = Orchestrator(task="test", cli="claude", retry_on_empty_response=True)
         with patch("subprocess.run") as mock_run:
             mock_run.side_effect = [
                 MagicMock(returncode=0, stdout="   \n\t  ", stderr=""),  # Whitespace-only
                 MagicMock(returncode=0, stdout="retry output", stderr=""),
             ]
-            orch = Orchestrator(task="test", cli="claude", retry_on_empty_response=True)
             try:
                 output = orch.run_agent("test prompt", role="builder")
                 assert "retry output" in output
@@ -1117,13 +1117,13 @@ class TestOrchestratorCLIIntegration:
         """run_agent does not retry when response has content meeting min_response_length."""
         from millstone.runtime.orchestrator import Orchestrator
 
+        orch = Orchestrator(task="test", cli="claude", retry_on_empty_response=True)
         with patch("subprocess.run") as mock_run:
             # Response must meet min_response_length (default 50 chars) to avoid retry
             valid_response = (
                 "This is a valid response that meets the minimum response length threshold."
             )
             mock_run.return_value = MagicMock(returncode=0, stdout=valid_response, stderr="")
-            orch = Orchestrator(task="test", cli="claude", retry_on_empty_response=True)
             try:
                 output = orch.run_agent("test prompt", role="builder")
                 assert valid_response in output
@@ -1137,6 +1137,7 @@ class TestOrchestratorCLIIntegration:
         """run_agent retries when response lacks expected schema structure."""
         from millstone.runtime.orchestrator import Orchestrator
 
+        orch = Orchestrator(task="test", cli="claude", retry_on_empty_response=True)
         with patch("subprocess.run") as mock_run:
             mock_run.side_effect = [
                 # Response has content but missing expected sanity_check schema
@@ -1144,7 +1145,6 @@ class TestOrchestratorCLIIntegration:
                 # Retry returns proper format
                 MagicMock(returncode=0, stdout='{"status": "OK", "reason": "test"}', stderr=""),
             ]
-            orch = Orchestrator(task="test", cli="claude", retry_on_empty_response=True)
             try:
                 output = orch.run_agent("test prompt", role="sanity", output_schema="sanity_check")
                 assert '"status"' in output
@@ -1159,12 +1159,12 @@ class TestOrchestratorCLIIntegration:
         """run_agent logs retry_empty_response event when retrying."""
         from millstone.runtime.orchestrator import Orchestrator
 
+        orch = Orchestrator(task="test", cli="claude", retry_on_empty_response=True)
         with patch("subprocess.run") as mock_run:
             mock_run.side_effect = [
                 MagicMock(returncode=0, stdout="", stderr=""),
                 MagicMock(returncode=0, stdout="valid output", stderr=""),
             ]
-            orch = Orchestrator(task="test", cli="claude", retry_on_empty_response=True)
             try:
                 orch.run_agent("test prompt", role="builder")
                 # Check the log file contains retry event
@@ -1177,13 +1177,13 @@ class TestOrchestratorCLIIntegration:
         """run_agent returns HALT fallback when retry also returns empty for sanity_check schema."""
         from millstone.runtime.orchestrator import Orchestrator
 
+        orch = Orchestrator(task="test", cli="claude", retry_on_empty_response=True)
         with patch("subprocess.run") as mock_run:
             # Both attempts return empty responses
             mock_run.side_effect = [
                 MagicMock(returncode=0, stdout="", stderr=""),
                 MagicMock(returncode=0, stdout="", stderr=""),
             ]
-            orch = Orchestrator(task="test", cli="claude", retry_on_empty_response=True)
             try:
                 output = orch.run_agent("test prompt", role="sanity", output_schema="sanity_check")
                 # Should return HALT fallback verdict
@@ -1199,13 +1199,13 @@ class TestOrchestratorCLIIntegration:
         """run_agent returns REQUEST_CHANGES fallback when retry also returns empty for review_decision schema."""
         from millstone.runtime.orchestrator import Orchestrator
 
+        orch = Orchestrator(task="test", cli="claude", retry_on_empty_response=True)
         with patch("subprocess.run") as mock_run:
             # Both attempts return empty responses
             mock_run.side_effect = [
                 MagicMock(returncode=0, stdout="", stderr=""),
                 MagicMock(returncode=0, stdout="", stderr=""),
             ]
-            orch = Orchestrator(task="test", cli="claude", retry_on_empty_response=True)
             try:
                 output = orch.run_agent(
                     "test prompt", role="reviewer", output_schema="review_decision"
@@ -1228,13 +1228,13 @@ class TestOrchestratorCLIIntegration:
         """run_agent does NOT return fallback for builder_completion schema (no safety implications)."""
         from millstone.runtime.orchestrator import Orchestrator
 
+        orch = Orchestrator(task="test", cli="claude", retry_on_empty_response=True)
         with patch("subprocess.run") as mock_run:
             # Both attempts return empty responses
             mock_run.side_effect = [
                 MagicMock(returncode=0, stdout="", stderr=""),
                 MagicMock(returncode=0, stdout="", stderr=""),
             ]
-            orch = Orchestrator(task="test", cli="claude", retry_on_empty_response=True)
             try:
                 output = orch.run_agent(
                     "test prompt", role="builder", output_schema="builder_completion"

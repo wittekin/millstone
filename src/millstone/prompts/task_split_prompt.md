@@ -103,3 +103,5 @@ After (split into smaller tasks):
 - Do not modify or remove tasks that are already valid
 - Maintain task order and dependencies
 - Each new task must satisfy ALL five requirements: Est. LoC, Tests, Risk, Criteria, and Context (provide either a `Context: ...` line OR an `<!-- context: path -->` annotation).
+
+Preserve the operator checklist. Remap prerequisites to affected replacement IDs. Never turn human actions into builder tasks or edit existing context files.

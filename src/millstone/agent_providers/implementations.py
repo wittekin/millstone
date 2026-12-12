@@ -49,6 +49,7 @@ class ClaudeProvider(CLIProvider):
         cwd: str | None = None,
         output_schema: str | None = None,
         schema_work_dir: str | None = None,
+        read_only: bool = False,
     ) -> "CLIResult":
         """Run standalone Claude Code with the prompt piped through stdin.
 
@@ -61,6 +62,7 @@ class ClaudeProvider(CLIProvider):
             model=model,
             output_schema=output_schema,
             schema_work_dir=schema_work_dir,
+            read_only=read_only,
         )
         clean_env = {k: v for k, v in os.environ.items() if k not in self._PARENT_SESSION_VARS}
         result = subprocess.run(
@@ -110,9 +112,15 @@ class ClaudeProvider(CLIProvider):
         model: str | None = None,
         output_schema: str | None = None,
         schema_work_dir: str | None = None,
+        read_only: bool = False,
     ) -> list[str]:
         """Build the Claude Code CLI command for a prompt delivered on stdin."""
-        cmd = ["claude", "-p", "--dangerously-skip-permissions", "--output-format", "json"]
+        permissions = (
+            ["--tools", "Read,Grep,Glob", "--permission-mode", "dontAsk"]
+            if read_only
+            else ["--dangerously-skip-permissions"]
+        )
+        cmd = ["claude", "-p", *permissions, "--output-format", "json"]
         if resume:
             cmd.extend(["--resume", resume])
         if model:
@@ -221,11 +229,17 @@ class CodexProvider(CLIProvider):
         model: str | None = None,
         output_schema: str | None = None,
         schema_work_dir: str | None = None,
+        read_only: bool = False,
+        effort: str | None = None,
         workspace_write: bool = False,
     ) -> list[str]:
         """Build a JSON event-stream command that reads the prompt from stdin."""
         cmd = ["codex", "exec"]
-        if self.yolo:
+        if effort is not None:
+            cmd.extend(["-c", f'model_reasoning_effort="{effort}"'])
+        if read_only:
+            cmd.extend(["--sandbox", "read-only"])
+        elif self.yolo:
             cmd.append("--yolo")
         elif workspace_write:
             cmd.extend(["--sandbox", "workspace-write"])
@@ -253,6 +267,8 @@ class CodexProvider(CLIProvider):
         cwd: str | None = None,
         output_schema: str | None = None,
         schema_work_dir: str | None = None,
+        read_only: bool = False,
+        effort: str | None = None,
         workspace_write: bool = False,
     ) -> "CLIResult":
         """Run Codex with the prompt delivered via stdin.
@@ -267,6 +283,8 @@ class CodexProvider(CLIProvider):
             model=model,
             output_schema=output_schema,
             schema_work_dir=schema_work_dir,
+            read_only=read_only,
+            effort=effort,
             workspace_write=workspace_write,
         )
         result = subprocess.run(

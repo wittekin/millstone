@@ -83,6 +83,11 @@ Use `millstone --migrate-tasklist backlog.md` to convert an existing local backl
 | Run evaluations and compare results | `millstone --eval`, then `millstone --eval-compare` once you have two runs |
 | Run independent checklist or MCP tasks in parallel on a POSIX system | `millstone --worktrees --concurrency 4` |
 
+For Markdown and tk, Millstone stages plans in a private directory and prints its path.
+With `approve_plans = true`, review the tasks and operator checklist before running
+`millstone --continue`. Use `millstone --status` to see any outstanding operator
+prerequisites. Record a verified action with `millstone --confirm-prerequisite ID`.
+
 `--cycle` can pause for approval at planning stages. A saved decision gate tells you which flag to pass to `millstone --continue`. Millstone stores run logs and evaluation results under `.millstone/`.
 
 [Documentation](https://wittekin.github.io/millstone/) · [Worktrees](https://github.com/wittekin/millstone/blob/main/docs/worktrees.md) · [Agent operator prompts](https://github.com/wittekin/millstone/blob/main/docs/prompts/index.md) · [Changelog](https://github.com/wittekin/millstone/blob/main/CHANGELOG.md) · [Contributing](https://github.com/wittekin/millstone/blob/main/CONTRIBUTING.md) · [License](https://github.com/wittekin/millstone/blob/main/LICENSE)

@@ -14,13 +14,18 @@ import re
 import shutil
 import subprocess
 from collections.abc import Callable
+from copy import copy
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from millstone.artifact_providers.file import FileDesignProvider, FileOpportunityProvider
+from millstone.artifact_providers.file import (
+    FileDesignProvider,
+    FileOpportunityProvider,
+    FileTasklistProvider,
+)
 from millstone.artifact_providers.protocols import (
     DesignProvider,
     OpportunityProvider,
@@ -34,6 +39,7 @@ from millstone.artifact_providers.registry import (
 from millstone.artifact_providers.tk import TkTasklistProvider
 from millstone.artifacts.models import DesignStatus
 from millstone.loops.engine import ArtifactReviewLoop
+from millstone.loops.plan_draft import PlanDraft, pending_publication
 from millstone.policy.effects import EffectIntent, EffectPolicyGate, EffectRecord, EffectStatus
 from millstone.policy.reference_integrity import (
     ReferenceIntegrityChecker,
@@ -46,7 +52,7 @@ from millstone.policy.schemas import (
     parse_review_json,
 )
 from millstone.prompts.utils import apply_provider_placeholders
-from millstone.utils import progress, read_project_text
+from millstone.utils import progress, read_project_text, replace_project_bytes
 
 # Bootstrap MCP provider registration so that config-driven opt-in
 # (tasklist_provider = "mcp" / design_provider = "mcp" in .millstone/config.toml)
@@ -313,15 +319,12 @@ class OuterLoopManager:
         return self.work_dir / "designs"
 
     def _should_stage_tasks(self) -> bool:
-        """Check whether task writes should be staged locally.
-
-        Returns True when the tasklist provider is MCP-backed and the
-        ``approve_plans`` gate is active.  File providers are never
-        staged — they already write locally.
-        """
+        """Local providers always use private revisions. MCP defers writes at human gates."""
         from millstone.artifact_providers.mcp import MCPTasklistProvider
 
-        return self.approve_plans and isinstance(self.tasklist_provider, MCPTasklistProvider)
+        return isinstance(self.tasklist_provider, (TkTasklistProvider, FileTasklistProvider)) or (
+            self.approve_plans and isinstance(self.tasklist_provider, MCPTasklistProvider)
+        )
 
     def _get_task_staging_path(self) -> Path:
         """Give each plan its own staging file so partial batches can resume independently."""
@@ -2154,12 +2157,13 @@ class OuterLoopManager:
         task_constraints: dict | None = None,
         *,
         reviewer_callback: Callable[..., str] | None = None,
+        draft: PlanDraft | None = None,
     ) -> dict:
         """Break a design document into executable tasks for the tasklist.
 
-        Invokes the planning agent with the plan prompt. The agent reads the design
-        and current tasklist, then appends a sequence of atomic, testable tasks
-        to the tasklist.
+        Local plans are reviewed as private revisions. The pipeline publishes the
+        approved revision after any configured human gate. Remote providers use
+        their own staging or snapshot contracts.
 
         After initial task generation, validates tasks against atomizer constraints
         (max LoC, test requirements, success criteria). If tasks violate constraints,
@@ -2181,6 +2185,28 @@ class OuterLoopManager:
             raise ValueError("load_prompt_callback is required")
         if run_agent_callback is None:
             raise ValueError("run_agent_callback is required")
+        if draft is None and isinstance(
+            self.tasklist_provider, (FileTasklistProvider, TkTasklistProvider)
+        ):
+            draft = PlanDraft.create(self.work_dir, self.tasklist_provider)
+        if draft is not None:
+            manager = copy(self)
+            manager.tasklist_provider = draft.queue
+            if task_constraints is not None:
+                manager.task_constraints = task_constraints
+            result = manager._run_plan_impl(
+                design_path,
+                load_prompt_callback,
+                run_agent_callback,
+                log_callback,
+                reviewer_callback=reviewer_callback,
+                draft=draft,
+            )
+            result["draft_id"] = draft.root.name
+            if result.get("success"):
+                result.update(staged=True, staging_file=str(draft.root))
+                progress(f"Review candidate tasks and operator checklist in {draft.revision}")
+            return result
         self._inject_agent_callbacks(run_agent_callback)
 
         # Deferred MCP writes: when the tasklist provider is MCP-backed and the
@@ -2233,6 +2259,7 @@ class OuterLoopManager:
         run_agent_callback: Callable[..., str] | None = None,
         log_callback: Callable[..., None] | None = None,
         reviewer_callback: Callable[..., str] | None = None,
+        draft: PlanDraft | None = None,
     ) -> dict:
         """Internal implementation of run_plan."""
         progress(f"Running planning agent for: {design_path}")
@@ -2284,12 +2311,23 @@ class OuterLoopManager:
         # Accumulate task IDs created by this planning session's agent calls.
         # We snapshot IDs immediately before and after each agent call, so
         # external tasks added on shared MCP backlogs between calls are excluded.
-        planner_task_ids: set[str] = set()
+        planner_task_ids: set[str] = (
+            {t.task_id for t in draft.queue.list_tasks()} if draft else set()
+        )
         excluded_task_ids: set[str] = set()
 
         tasklist_placeholders = self.tasklist_provider.get_prompt_placeholders()
 
+        if draft:
+            tasklist_placeholders = {
+                "TASKLIST_APPEND_INSTRUCTIONS": draft.instructions,
+                "TASKLIST_UPDATE_INSTRUCTIONS": draft.instructions,
+                "TASKLIST_READ_INSTRUCTIONS": "Use the supplied candidate records. Read only.",
+            }
+
         def restore_tasklist() -> None:
+            if draft:
+                return  # Rejected proposals are private and remain inspectable.
             if isinstance(self.tasklist_provider, TkTasklistProvider):
                 self.tasklist_provider.restore_snapshot(
                     original_tasklist_content, created_task_ids=planner_task_ids
@@ -2298,7 +2336,27 @@ class OuterLoopManager:
                 self.tasklist_provider.restore_snapshot(original_tasklist_content)
 
         def _snapshot_and_run(prompt: str) -> None:
-            """Snapshot task IDs, run agent, then diff to find newly created IDs."""
+            """Validate a local proposal or identify additions on a remote provider."""
+            if draft:
+                retries = max(0, self.task_constraints.get("max_split_attempts", 2))
+                request = prompt
+                for attempt in range(retries + 1):
+                    response = run_agent_callback(request)
+                    try:
+                        draft.accept_response(response)
+                    except ValueError as error:
+                        replace_project_bytes(
+                            draft.root / "invalid-response.txt", response.encode()
+                        )
+                        if attempt >= retries:
+                            raise
+                        state["split_attempts"] += 1
+                        request = f"{prompt}\nRejected proposal:\n{response}\nCorrect this mechanical error: {error}"
+                        continue
+                    self.tasklist_provider = draft.queue
+                    planner_task_ids.clear()
+                    planner_task_ids.update(t.task_id for t in draft.queue.list_tasks())
+                    return
             _invalidate_tasklist_cache(self.tasklist_provider)
             ids_before_call = {t.task_id for t in self.tasklist_provider.list_tasks()}
             run_agent_callback(prompt)
@@ -2316,17 +2374,29 @@ class OuterLoopManager:
                 return [self.tasklist_provider.get_task(t.task_id) or t for t in tasks]
             return tasks
 
+        def proposal() -> str:
+            records = self._format_plan_tasks(candidate_tasks())
+            if draft:
+                records += "\nOperator checklist and dependency map:\n" + json.dumps(
+                    draft.checklist()
+                )
+            return records
+
         def produce_tasks(feedback: str | None = None) -> list[TasklistItem]:
             """Inner producer that handles both initial generation and refinement."""
             if feedback:
                 # Get tasks the agent added so far for the fix prompt.
-                # No restore here — agent edits the existing tasks in place.
-                current_added = self._format_plan_tasks(candidate_tasks())
+                # A revision replaces only this run’s candidate set.
+                current_added = proposal()
 
                 fix_prompt = load_prompt_callback("plan_fix_prompt.md")
                 fix_prompt = fix_prompt.replace("{{DESIGN_CONTENT}}", design_content)
                 fix_prompt = fix_prompt.replace("{{PLAN_CONTENT}}", current_added)
                 fix_prompt = fix_prompt.replace("{{FEEDBACK}}", feedback)
+                if draft:
+                    fix_prompt += "\nExisting backlog (read-only):\n" + self._format_plan_tasks(
+                        draft.live.list_tasks()
+                    )
                 fix_prompt = apply_provider_placeholders(fix_prompt, tasklist_placeholders)
                 # Backward-compat: custom --prompts-dir templates may still use {{TASKLIST_PATH}}
                 fix_prompt = fix_prompt.replace("{{TASKLIST_PATH}}", self.tasklist)
@@ -2341,6 +2411,8 @@ class OuterLoopManager:
                         f"- {t.task_id}: {t.title} ({t.status.value})"
                         for t in self.tasklist_provider.list_tasks()
                     )
+                if draft:
+                    backlog = self._format_plan_tasks(draft.live.list_tasks())
                 plan_prompt = plan_prompt.replace("{{TASKLIST_CONTENT}}", backlog)
                 max_loc = self.task_constraints.get("max_loc", 200)
                 plan_prompt = plan_prompt.replace("{{MAX_LOC}}", str(max_loc))
@@ -2350,10 +2422,11 @@ class OuterLoopManager:
                 _snapshot_and_run(plan_prompt)
 
             # Mechanical validation loop (Atomizer)
+            original = "" if draft else original_tasklist_content
             new_content = self.tasklist_provider.get_snapshot()
             new_task_ids = list(planner_task_ids)
             validation = self._validate_generated_tasks(
-                original_tasklist_content, new_content, new_task_ids=new_task_ids
+                original, new_content, new_task_ids=new_task_ids
             )
 
             max_split_attempts = self.task_constraints.get("max_split_attempts", 2)
@@ -2369,9 +2442,7 @@ class OuterLoopManager:
                 split_prompt = split_prompt.replace(
                     "{{VIOLATIONS}}", validation["violations_summary"]
                 )
-                split_prompt = split_prompt.replace(
-                    "{{TASKLIST_CONTENT}}", self._format_plan_tasks(candidate_tasks())
-                )
+                split_prompt = split_prompt.replace("{{TASKLIST_CONTENT}}", proposal())
                 split_prompt = split_prompt.replace(
                     "{{MAX_LOC}}", str(self.task_constraints.get("max_loc", 200))
                 )
@@ -2383,7 +2454,7 @@ class OuterLoopManager:
                 # planner_task_ids already updated by _snapshot_and_run
                 new_task_ids = list(planner_task_ids)
                 validation = self._validate_generated_tasks(
-                    original_tasklist_content,
+                    original,
                     self.tasklist_provider.get_snapshot(),
                     new_task_ids=new_task_ids,
                 )
@@ -2399,17 +2470,23 @@ class OuterLoopManager:
                     "feedback": [f"Remove out-of-scope tasks: {', '.join(still_excluded)}."],
                 }
             try:
+                before = draft.fingerprint() if draft else None
                 review = self.review_plan(
                     design_path=design_path,
                     design_content=design_content,
-                    plan_content=self._format_plan_tasks(tasks),
+                    plan_content=proposal(),
                     proposed_task_ids=[t.task_id for t in tasks],
                     tasklist_placeholders=tasklist_placeholders,
                     load_prompt_callback=load_prompt_callback,
                     run_agent_callback=reviewer_callback or run_agent_callback,
                     log_callback=log_callback,
                 )
+                if draft and before != draft.fingerprint():
+                    raise ValueError("Plan changed during review")
                 excluded_task_ids.update(review.get("out_of_scope_task_ids", []))
+                if draft:
+                    state["draft_digest"] = before
+                    replace_project_bytes(draft.root / "review.json", json.dumps(review).encode())
                 return review
             finally:
                 self._inject_agent_callbacks(run_agent_callback)
@@ -2427,7 +2504,13 @@ class OuterLoopManager:
             max_cycles=self.max_cycles,
         )
 
-        loop_result = loop.run()
+        initial_feedback = None
+        if draft and planner_task_ids:
+            review_path = draft.root / "review.json"
+            previous = json.loads(review_path.read_text()) if review_path.exists() else {}
+            excluded_task_ids.update(previous.get("out_of_scope_task_ids", []))
+            initial_feedback = "Resume this candidate. " + "\n".join(previous.get("feedback", []))
+        loop_result = loop.run(initial_feedback=initial_feedback)
 
         # Revert on loop failure to ensure rejected tasks don't persist
         if not loop_result.success:
@@ -2468,6 +2551,7 @@ class OuterLoopManager:
                 "success": True,
                 "tasks_added": tasks_added,
                 "approved_task_ids": [task.task_id for task in final_tasks],
+                **({"draft_digest": state["draft_digest"]} if draft else {}),
                 "validation": state["validation"],
             }
             try:
@@ -2490,7 +2574,7 @@ class OuterLoopManager:
             print()
             print("=== Planning Complete ===")
             print(f"Design: {design_path}")
-            print(f"Tasks added: {tasks_added}")
+            print(f"Tasks proposed: {tasks_added}" if draft else f"Tasks added: {tasks_added}")
 
             if state["split_attempts"] > 0 or loop_result.cycles > 1:
                 print(
@@ -2820,7 +2904,7 @@ class OuterLoopManager:
             self._cycle_log_complete("HALTED")
             progress("")
             progress("=" * 60)
-            progress("APPROVAL GATE: Tasks added to tasklist")
+            progress("APPROVAL GATE: Review proposed tasks before publication")
             progress("=" * 60)
             progress("")
             if plan_result.get("staged"):
@@ -2848,14 +2932,7 @@ class OuterLoopManager:
                 # Include pending MCP sync info when tasks were staged.
                 plan_pending_syncs: list[dict[str, Any]] = []
                 if plan_result.get("staged"):
-                    plan_pending_syncs.append(
-                        {
-                            "type": "tasks",
-                            "staging_file": plan_result["staging_file"],
-                            "last_synced_index": 0,
-                            "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                        }
-                    )
+                    plan_pending_syncs.append(pending_publication(plan_result))
                 save_checkpoint_callback(
                     "plan_complete",
                     design_path=design_ref,

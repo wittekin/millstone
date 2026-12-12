@@ -10242,6 +10242,26 @@ class TestReviewDesignsConfig:
             orch.cleanup()
 
 
+def _plan_response(*titles, loc=50):
+    return json.dumps(
+        {
+            "tasks": [
+                {
+                    "id": f"task-{index}",
+                    "title": title,
+                    "description": "Implement change",
+                    "loc": loc,
+                    "tests": "test.py",
+                    "risk": "low",
+                    "criteria": "Tests pass",
+                    "context": "module.py",
+                }
+                for index, title in enumerate(titles)
+            ]
+        }
+    )
+
+
 class TestPlanInfrastructure:
     """Tests for run_plan() method."""
 
@@ -10275,11 +10295,7 @@ class TestPlanInfrastructure:
                 # 2. Approve the plan
                 def side_effect(prompt, **kwargs):
                     if "prompt_name: plan_prompt.md" in prompt:
-                        content = tasklist.read_text()
-                        tasklist.write_text(
-                            content + "\n\n- [ ] **New Task**: Description\n  - Context: none"
-                        )
-                        return "Done"
+                        return _plan_response("New Task")
                     elif "prompt_name: plan_review_prompt.md" in prompt:
                         return '{"verdict": "APPROVED", "score": 10}'
                     return ""
@@ -10331,12 +10347,7 @@ class TestPlanInfrastructure:
                 # 2. Approve plan
                 def behavior(prompt, **kwargs):
                     if "prompt_name: plan_prompt.md" in prompt:
-                        content = tasklist.read_text()
-                        tasklist.write_text(
-                            content
-                            + "\n\n- [ ] **Task 1**: Desc\n  - Context: none\n\n- [ ] **Task 2**: Desc\n  - Context: none"
-                        )
-                        return "Done"
+                        return _plan_response("Task 1", "Task 2")
                     elif "prompt_name: plan_review_prompt.md" in prompt:
                         return '{"verdict": "APPROVED", "score": 10}'
                     return ""
@@ -10502,12 +10513,7 @@ class TestPlanInfrastructure:
                 # 2. Approve plan
                 def behavior(prompt, **kwargs):
                     if "prompt_name: plan_prompt.md" in prompt:
-                        content = tasklist.read_text()
-                        tasklist.write_text(
-                            content
-                            + "\n\n- [ ] **New task**: Desc\n  - Context: none\n\n- [ ] **New task**: Desc\n  - Context: none\n\n- [ ] **New task**: Desc\n  - Context: none"
-                        )
-                        return "Done"
+                        return _plan_response("New Task")
                     elif "prompt_name: plan_review_prompt.md" in prompt:
                         return '{"verdict": "APPROVED", "score": 10}'
                     return ""
@@ -10550,12 +10556,7 @@ class TestPlanInfrastructure:
                 # 2. Approve plan
                 def behavior(prompt, **kwargs):
                     if "prompt_name: plan_prompt.md" in prompt:
-                        content = tasklist.read_text()
-                        tasklist.write_text(
-                            content
-                            + "\n\n- [ ] **Task 1**: Desc\n  - Context: none\n\n- [ ] **Task 2**: Desc\n  - Context: none"
-                        )
-                        return "Done"
+                        return _plan_response("New Task")
                     elif "prompt_name: plan_review_prompt.md" in prompt:
                         return '{"verdict": "APPROVED", "score": 10}'
                     return ""
@@ -10625,11 +10626,7 @@ class TestPlanInfrastructure:
                 # 2. Approve plan
                 def behavior(prompt, **kwargs):
                     if "prompt_name: plan_prompt.md" in prompt:
-                        content = tasklist.read_text()
-                        tasklist.write_text(
-                            content + "\n\n- [ ] **New Task**: Description\n  - Context: none"
-                        )
-                        return "Done"
+                        return _plan_response("New Task")
                     elif "prompt_name: plan_review_prompt.md" in prompt:
                         return '{"verdict": "APPROVED", "score": 10}'
                     return ""
@@ -10640,7 +10637,7 @@ class TestPlanInfrastructure:
 
             captured = capsys.readouterr()
             assert "Planning Complete" in captured.out
-            assert "Tasks added: 1" in captured.out
+            assert "Tasks proposed: 1" in captured.out
         finally:
             orch.cleanup()
 
@@ -10698,24 +10695,22 @@ class TestPlanInfrastructure:
                 # 2. Approve plan
                 def behavior(prompt, **kwargs):
                     if "prompt_name: plan_prompt.md" in prompt:
-                        content = tasklist.read_text()
-                        tasklist.write_text(
-                            content + "\n\n- [ ] **New task from plan**\n  - Context: none"
-                        )
-                        return "Done"
+                        return _plan_response("New task from plan")
                     elif "prompt_name: plan_review_prompt.md" in prompt:
                         return '{"verdict": "APPROVED", "score": 10}'
                     return ""
 
                 mock_claude.side_effect = behavior
 
-                orch.run_plan(str(design_file))
+                result = orch.run_plan(str(design_file))
 
+            assert result["success"]
             # Verify original tasks are still there
             new_content = tasklist.read_text()
             assert "- [x] Completed task" in new_content
             assert "- [ ] Existing unchecked" in new_content
-            assert "- [ ] **New task from plan**" in new_content
+            assert "New task from plan" not in new_content
+            assert result["approved_task_ids"] == ["task-0"]
         finally:
             orch.cleanup()
 
@@ -11000,19 +10995,7 @@ class TestTaskAtomizer:
                 # 2. Approve plan
                 def behavior(prompt, **kwargs):
                     if "prompt_name: plan_prompt.md" in prompt:
-                        content = tasklist.read_text()
-                        tasklist.write_text(
-                            content
-                            + """
-
-- [ ] **Valid task**: Description
-  - Est. LoC: 100
-  - Tests: test.py
-  - Risk: low
-  - Criteria: Tests pass
-  - Context: none"""
-                        )
-                        return "Done"
+                        return _plan_response("New Task")
                     elif "prompt_name: plan_review_prompt.md" in prompt:
                         return '{"verdict": "APPROVED", "score": 10}'
                     return ""
@@ -11052,38 +11035,9 @@ class TestTaskAtomizer:
 
                 def handle_calls(prompt, **kwargs):
                     if "prompt_name: plan_prompt.md" in prompt:
-                        # First call: add oversized task
-                        content = tasklist.read_text()
-                        tasklist.write_text(
-                            content
-                            + """
-
-- [ ] **Big task**: Too large
-  - Est. LoC: 500
-  - Tests: test.py
-  - Risk: medium
-  - Criteria: Done
-  - Context: none"""
-                        )
-                        return "Done"
+                        return _plan_response("Oversized", loc=500)
                     elif "prompt_name: task_split_prompt.md" in prompt:
-                        # Second call (split): fix the task
-                        tasklist.write_text("""# Tasklist
-
-- [ ] **Split task 1**: First part
-  - Est. LoC: 100
-  - Tests: test.py
-  - Risk: low
-  - Criteria: Part 1 works
-  - Context: none
-
-- [ ] **Split task 2**: Second part
-  - Est. LoC: 100
-  - Tests: test.py
-  - Risk: low
-  - Criteria: Part 2 works
-  - Context: none""")
-                        return "Done"
+                        return _plan_response("Split task 1", "Split task 2")
                     elif "prompt_name: plan_review_prompt.md" in prompt:
                         return '{"verdict": "APPROVED", "score": 10}'
                     return ""
@@ -11127,10 +11081,7 @@ class TestTaskAtomizer:
                         "prompt_name: plan_prompt.md" in prompt
                         or "prompt_name: task_split_prompt.md" in prompt
                     ):
-                        content = tasklist.read_text()
-                        if "Bad task" not in content:
-                            tasklist.write_text(content + "\n\n- [ ] **Bad task**: No metadata")
-                        return "Done"
+                        return _plan_response("Bad task", loc=600)
                     elif "prompt_name: plan_review_prompt.md" in prompt:
                         return '{"verdict": "APPROVED", "score": 10}'
                     return ""
@@ -11171,12 +11122,7 @@ class TestTaskAtomizer:
 
                 def side_effect(prompt, **kwargs):
                     if "prompt_name: plan_prompt.md" in prompt:
-                        content = tasklist.read_text()
-                        tasklist.write_text(
-                            content
-                            + "\n\n- [ ] **Task**: Desc\n  - Est. LoC: 50\n  - Context: none"
-                        )
-                        return "Done"
+                        return _plan_response("New Task")
                     elif "prompt_name: plan_review_prompt.md" in prompt:
                         return '{"verdict": "APPROVED", "score": 10}'
                     return ""
@@ -11288,11 +11234,7 @@ class TestTaskAtomizer:
 
                 def behavior(prompt, **kwargs):
                     if "prompt_name: plan_prompt.md" in prompt:
-                        content = tasklist.read_text()
-                        tasklist.write_text(
-                            content + "\n\n- [ ] **Task 1**: Desc\n  - Context: none"
-                        )
-                        return "Done"
+                        return _plan_response("New Task")
                     if "prompt_name: plan_review_prompt.md" in prompt:
                         return '{"verdict": "APPROVED", "score": 10}'
                     return ""
@@ -11374,12 +11316,7 @@ class TestTaskAtomizer:
 
                     def behavior(prompt, **kwargs):
                         if "prompt_name: plan_prompt.md" in prompt:
-                            events.append(("run_claude", "plan_prompt"))
-                            content = tasklist.read_text()
-                            tasklist.write_text(
-                                content + "\n\n- [ ] **Task 1**: Desc\n  - Context: none"
-                            )
-                            return "Done"
+                            return _plan_response("New Task")
                         if "prompt_name: plan_review_prompt.md" in prompt:
                             events.append(("run_claude", "plan_review_prompt"))
                             return '{"verdict": "APPROVED", "score": 10}'
@@ -11426,11 +11363,7 @@ class TestTaskAtomizer:
 
                 def behavior(prompt, **kwargs):
                     if "prompt_name: plan_prompt.md" in prompt:
-                        content = tasklist.read_text()
-                        tasklist.write_text(
-                            content + "\n\n- [ ] **Task 1**: Desc\n  - Context: none"
-                        )
-                        return "Done"
+                        return _plan_response("New Task")
                     if "prompt_name: plan_review_prompt.md" in prompt:
                         return '{"verdict": "APPROVED", "score": 10}'
                     return ""
@@ -11479,12 +11412,7 @@ class TestPlanReview:
 
                 def plan_behavior(prompt, **kwargs):
                     if "prompt_name: plan_prompt.md" in prompt:
-                        content = tasklist.read_text()
-                        tasklist.write_text(
-                            content
-                            + "\n\n- [ ] **Task 1**: Desc\n  - Est. LoC: 50\n  - Tests: t.py\n  - Risk: low\n  - Criteria: pass\n  - Context: none"
-                        )
-                        return "Done"
+                        return _plan_response("New Task")
                     elif "prompt_name: plan_review_prompt.md" in prompt:
                         return '{"verdict": "APPROVED", "score": 10}'
                     return ""
@@ -11525,13 +11453,7 @@ class TestPlanReview:
 
                 def behavior(prompt, **kwargs):
                     if "prompt_name: plan_prompt.md" in prompt:
-                        # Initial bad plan
-                        content = tasklist.read_text()
-                        tasklist.write_text(
-                            content
-                            + "\n\n- [ ] **Bad Task**: No details\n  - Est. LoC: 50\n  - Tests: t.py\n  - Risk: low\n  - Criteria: pass\n  - Context: none"
-                        )
-                        return "Done"
+                        return _plan_response("Bad Task")
 
                     elif "prompt_name: plan_review_prompt.md" in prompt:
                         call_state["attempt"] += 1
@@ -11540,16 +11462,9 @@ class TestPlanReview:
                         return '{"verdict": "APPROVED", "score": 10}'
 
                     elif "prompt_name: plan_fix_prompt.md" in prompt:
-                        # Edit-in-place: bad task is still in the file (no revert)
-                        current = tasklist.read_text()
-                        assert "Bad Task" in current  # file was NOT reverted
-                        # Replace bad task with good task in place
-                        updated = current.replace(
-                            "- [ ] **Bad Task**: No details",
-                            "- [ ] **Good Task**: Details added",
-                        )
-                        tasklist.write_text(updated)
-                        return "Fixed"
+                        assert "Bad Task" in prompt
+                        assert "Bad Task" not in tasklist.read_text()
+                        return _plan_response("Good Task")
 
                     return ""
 
@@ -11559,7 +11474,13 @@ class TestPlanReview:
 
                 assert result["success"] is True
                 assert result["tasks_added"] == 1
-                final_content = tasklist.read_text()
+                from millstone.loops.plan_draft import PlanDraft
+
+                draft = PlanDraft(
+                    Path(result["staging_file"]), orch._outer_loop_manager.tasklist_provider
+                )
+                final_content = draft.queue.path.read_text()
+                assert "Good Task" not in tasklist.read_text()
                 assert "Good Task" in final_content
                 assert "Bad Task" not in final_content
                 # Calls: Plan(1) + Review(1) + Fix(1) + Review(2) = 4
@@ -11762,7 +11683,9 @@ class TestDeliverCLI:
         assert exc_info.value.code == 0
         mock_design.assert_called_once_with(opportunity="Add retry logic")
         mock_review.assert_called_once_with("designs/add-retry-logic.md")
-        mock_plan.assert_called_once_with(design_path="designs/add-retry-logic.md")
+        mock_plan.assert_called_once()
+        assert mock_plan.call_args.kwargs["design_path"] == "designs/add-retry-logic.md"
+        assert len(mock_plan.call_args.kwargs["draft_id"]) == 32
         mock_run.assert_called_once()
 
     def test_deliver_skips_design_review_when_disabled_in_config(self, temp_repo):
@@ -11864,14 +11787,14 @@ class TestDeliverCLI:
         # using_remote_provider is True in main().
         config_path = temp_repo / ".millstone" / "config.toml"
         config_path.write_text(
-            'tasklist_provider = "mcp"\nmcp_server = "github"\nmcp_label = "millstone"\n'
+            'tasklist_provider = "mcp"\n[tasklist_provider_options]\nmcp_server = "github"\n'
         )
 
         with patch(
             "sys.argv",
             ["orchestrate.py", "--deliver", "Add retry logic"],
         ):
-            with patch.object(Orchestrator, "__init__", return_value=None):
+            with patch.object(Orchestrator, "save_outer_loop_checkpoint"):
                 with patch.object(Orchestrator, "preflight_checks"):
                     with patch.object(
                         Orchestrator, "has_remaining_tasks", return_value=True

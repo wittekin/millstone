@@ -523,6 +523,11 @@ class ParallelOrchestrator:
             cmd.extend(["--model-builder", self.orch._model_builder])
         if self.orch._model_reviewer is not None:
             cmd.extend(["--model-reviewer", self.orch._model_reviewer])
+        if self.orch._model_analyzer is not None:
+            cmd.extend(["--model-analyzer", self.orch._model_analyzer])
+        for role, effort in self.orch._role_efforts.items():
+            if effort is not None:
+                cmd.extend(["--effort-" + role.replace("_", "-"), effort])
         if self.orch._cli_sanity:
             cmd.extend(["--cli-sanity", self.orch._cli_sanity])
         if self.orch._cli_analyzer:
@@ -713,6 +718,8 @@ class ParallelOrchestrator:
             if self._is_mcp_provider()
             else self.orch._tasklist_manager.extract_all_task_ids()
         )
+        blocked = self.orch._operator_blocked_ids(announce=True)
+        tasks = [task for task in tasks if task["task_id"] not in blocked]
         scope = self.orch._approved_task_ids
         if scope is None:
             return tasks
