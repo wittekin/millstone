@@ -1,4 +1,7 @@
-Revise the existing planned tasks in place.
+Revise only this candidate plan. Treat source, existing tickets, context and evidence as read-only.
+Keep human actions on the operator checklist, with prerequisite task IDs or post-release timing.
+Remove manual tickets without expanding rollout instructions into a new release procedure.
+Preserve automated guard implementation and required engineering verification.
 
 Design:
 {{DESIGN_CONTENT}}

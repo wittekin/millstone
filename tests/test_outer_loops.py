@@ -53,6 +53,20 @@ def _load_analyze_template(name: str) -> str:
     return files("millstone.prompts").joinpath(name).read_text(encoding="utf-8")
 
 
+def _proposal_row(key, **fields):
+    return {
+        "id": key,
+        "title": key,
+        "description": "Implement change",
+        "tests": "rubric check",
+        "loc": 90,
+        "risk": "low",
+        "context": "lesson.py",
+        "criteria": "Pass rubric",
+        **fields,
+    }
+
+
 def test_plan_rolls_back_invalid_tasks_before_approval(temp_repo):
     tasklist = temp_repo / ".millstone" / "tasklist.md"
     initial = tasklist.read_text(encoding="utf-8")
@@ -65,10 +79,7 @@ def test_plan_rolls_back_invalid_tasks_before_approval(temp_repo):
     design.write_text("# Design: Timeout\nStatus: reviewed\n", encoding="utf-8")
 
     def author(_prompt):
-        tasklist.write_text(
-            initial + "\n- [ ] Preserve zero\n  - Est. LoC: 250\n", encoding="utf-8"
-        )
-        return "Created timeout task"
+        return json.dumps({"tasks": [_proposal_row("preserve-zero", loc=250)]})
 
     def reviewer(_prompt):
         pytest.fail("Mechanically invalid tasks cannot be submitted for approval")
@@ -96,33 +107,16 @@ def test_plan_cannot_approve_deferred_tk_ticket_until_removed(temp_repo):
         "# Design: Teaching\nStatus: reviewed\n## Scope\nDeliver the first lesson. Defer the tutor.\n",
         encoding="utf-8",
     )
-    deferred = provider.path / "later-tutor.md"
     review_count = 0
 
     def author(prompt):
-        if "Revise the existing" in prompt:
+        lesson = _proposal_row("fixed-lesson", deps=["prior-board"])
+        if "Revise only this candidate" in prompt:
             assert "Remove out-of-scope tasks: later-tutor." in prompt
             assert "ID: fixed-lesson" in prompt and "Depends on: prior-board" in prompt
-            deferred.unlink()
-        else:
-            assert "prior-board: Prior reviewed practice (done)" in prompt
-            provider.append_tasks(
-                [
-                    TasklistItem(
-                        "fixed-lesson",
-                        "Fixed terminal lesson",
-                        TaskStatus.todo,
-                        tests="rubric check",
-                    ),
-                    TasklistItem("later-tutor", "Add an opt-in tutor", TaskStatus.todo),
-                ]
-            )
-            lesson = provider.path / "fixed-lesson.md"
-            lesson.write_text(
-                lesson.read_text(encoding="utf-8").replace("deps: []", "deps: [prior-board]"),
-                encoding="utf-8",
-            )
-        return "Updated proposed tickets"
+            return json.dumps({"tasks": [lesson]})
+        assert "Prior reviewed practice" in prompt and "prior-board" in prompt
+        return json.dumps({"tasks": [lesson, _proposal_row("later-tutor")]})
 
     def reviewer(prompt):
         nonlocal review_count
@@ -145,6 +139,7 @@ def test_plan_cannot_approve_deferred_tk_ticket_until_removed(temp_repo):
     assert result["success"] is True
     assert result["approved_task_ids"] == ["fixed-lesson"]
     assert provider.get_task("later-tutor") is None
+    assert provider.get_task("fixed-lesson") is None
     assert provider.get_task("prior-board").status is TaskStatus.done
 
 

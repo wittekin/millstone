@@ -82,7 +82,7 @@ Analyze → Design → Plan → [Inner Loop]
 
 1. **Analyze** (`run_analyze()`): Agent verifies repository leads against the current checkout and writes supported opportunities through the active provider. An explicit `NO_OPPORTUNITIES` result finishes the run without selecting an earlier opportunity. Cycle selection uses priority first and ROI within a tier.
 2. **Design** (`run_design()`): Agent scopes the implementation and writes it through the active provider. The default file path is `.millstone/designs/<slug>.md`. Linked designs keep the selected opportunity and its evidence through review and resume.
-3. **Plan** (`run_plan()`): Agent creates tasks for the design's current scope through the active tasklist provider. Mechanical validation and reviewer approval are required before the pipeline advances. Execution and resume use the approved task IDs.
+3. **Plan** (`run_plan()`): For Markdown and tk, the planner proposes structured tasks in a disposable source snapshot. Millstone writes private candidates and an operator checklist. Mechanical validation and reviewer approval precede publication. With approve_plans enabled, inspect the candidate path and use `--continue` to publish. Execution and resume use the approved task IDs. Confirm verified operator prerequisites separately with `--confirm-prerequisite ID`.
 4. **Eval** (`run_eval()`): Run tests, capture results → `.millstone/evals/<timestamp>.json`
 5. **Cycle** (`run_cycle()`): Resolves a pipeline from pending tasks, roadmap goals, or fresh analysis, then chains forward with approval gates
 
@@ -138,6 +138,8 @@ generated footer to the verified commit.
 ## Work Directory
 
 `.millstone/` in target repo contains:
+- `plans/` - Candidate revisions, operator checklists and publication receipts
+- `prerequisites/` - Operator checks and confirmations
 - `runs/` - Timestamped logs of each run
 - `evals/` - JSON eval results for trend analysis
 - `cycles/` - Logs of autonomous cycle decisions
@@ -165,7 +167,8 @@ Key config options:
 - `review_designs` - Auto-review designs before planning
 - `cli` - Default CLI provider (`claude`, `codex`, `antigravity`, `gemini`, or `opencode`)
 - `cli_builder`, `cli_reviewer`, `cli_sanity`, `cli_analyzer`, `cli_release_eng`, `cli_sre` - Per-role CLI overrides
-- `model_builder`, `model_reviewer` - Model IDs for the builder and reviewer CLIs
+- `model_builder`, `model_reviewer`, `model_analyzer` - Per-role model IDs
+- `effort_builder`, `effort_reviewer`, `effort_sanity`, `effort_analyzer`, `effort_release_eng`, `effort_sre` - Optional Codex or Antigravity reasoning effort
 - `codex_yolo` - Opt in to passing `--yolo` to the Codex CLI provider
 - `opportunity_provider`, `design_provider`, `tasklist_provider` - Artifact backend selection, including `tk` for native local tickets
 - `parallel_*` keys - Worktree/parallel execution controls

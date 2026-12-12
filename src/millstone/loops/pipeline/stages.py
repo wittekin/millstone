@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from millstone.artifacts.models import Opportunity
 from millstone.loops.pipeline.stage import HandoffKind, StageItem, StageResult
+from millstone.loops.plan_draft import pending_publication
 
 if TYPE_CHECKING:
     from millstone.runtime.orchestrator import Orchestrator
@@ -205,12 +206,29 @@ class PlanStage:
     def __init__(self, orchestrator: Orchestrator) -> None:
         self._orch = orchestrator
 
+    def prepare(self, inputs: list[StageItem]) -> bool:
+        """Allocate stable draft IDs before the first agent call."""
+        from millstone.artifact_providers.file import FileTasklistProvider
+        from millstone.artifact_providers.tk import TkTasklistProvider
+        from millstone.loops.plan_draft import PlanDraft
+
+        provider = self._orch._outer_loop_manager.tasklist_provider
+        if not isinstance(provider, (FileTasklistProvider, TkTasklistProvider)):
+            return False
+        for item in inputs:
+            if "draft_id" not in item.metadata:
+                item.metadata["draft_id"] = PlanDraft.create(
+                    self._orch.work_dir, provider
+                ).root.name
+        return True
+
     def execute(self, inputs: list[StageItem]) -> StageResult:
         outputs: list[StageItem] = []
         pending_syncs: list[dict] = []
 
         for item in inputs:
-            result = self._orch.run_plan(design_path=str(item.artifact_id))
+            options = {"draft_id": item.metadata["draft_id"]} if "draft_id" in item.metadata else {}
+            result = self._orch.run_plan(design_path=str(item.artifact_id), **options)
             if not result.get("success"):
                 return StageResult(
                     success=False,
@@ -230,15 +248,7 @@ class PlanStage:
                 continue
 
             if result.get("staged") and result.get("staging_file"):
-                pending_syncs.append(
-                    {
-                        "type": "tasks",
-                        "staging_file": result["staging_file"],
-                        "last_synced_index": 0,
-                        "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                        "approved_task_ids": result.get("approved_task_ids"),
-                    }
-                )
+                pending_syncs.append(pending_publication(result))
 
             outputs.append(
                 StageItem(

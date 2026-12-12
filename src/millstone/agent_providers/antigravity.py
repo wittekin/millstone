@@ -38,8 +38,14 @@ class AntigravityProvider(CLIProvider):
         model: str | None = None,
         output_schema: str | None = None,
         schema_work_dir: str | None = None,
+        read_only: bool = False,
+        effort: str | None = None,
     ) -> list[str]:
         command = [self.command, "--input-format", "stream-json", "--output-format", "stream-json"]
+        if effort is not None:
+            command.extend(["--effort", effort])
+        if read_only:
+            command.extend(["--mode", "plan", "--sandbox"])
         if resume:
             command.extend(["--conversation", resume])
         if model:
@@ -57,6 +63,8 @@ class AntigravityProvider(CLIProvider):
         cwd: str | None = None,
         output_schema: str | None = None,
         schema_work_dir: str | None = None,
+        read_only: bool = False,
+        effort: str | None = None,
     ) -> CLIResult:
         command = self.build_command(
             prompt,
@@ -64,7 +72,14 @@ class AntigravityProvider(CLIProvider):
             model=model,
             output_schema=output_schema,
             schema_work_dir=schema_work_dir,
+            read_only=read_only,
+            effort=effort,
         )
+        if read_only:
+            prompt = (
+                "Use the supplied plan context. The shell is unavailable. If source inspection is necessary, use only native file viewing tools. Return the requested JSON directly.\n"
+                + prompt
+            )
         message = {"event": "user", "message": {"content": prompt}}
         process = subprocess.run(
             self._launch_command(command),

@@ -27,7 +27,7 @@ from millstone.loops.pipeline.cli import build_pipeline_from_args
 from millstone.loops.pipeline.executor import PipelineExecutor
 from millstone.loops.pipeline.stage import HandoffKind, StageItem
 from millstone.runtime.orchestrator import Orchestrator
-from tests.e2e.conftest import StubCli
+from tests.e2e.conftest import StubCli, proposed_task
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -160,13 +160,15 @@ def test_continue_rejected_design_from_checkpoint(temp_repo, stub_cli, manually_
     else:
         stub_cli.add(role="author", output="Draft revised.", side_effect=revise)
     stub_cli.add(role="reviewer", output=_DESIGN_REVIEW_APPROVED)
-    stub_cli.add(role="author", output="Tasks added.", side_effect=_write_task)
+    stub_cli.add(role="author", output=proposed_task())
     stub_cli.add(role="reviewer", output=_PLAN_REVIEW_APPROVED)
     stub_cli.add(role="author", output="Implemented.", side_effect=_make_code_change)
     stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
     stub_cli.add(role="reviewer", output=_APPROVED_JSON)
     stub_cli.add(role="builder", output="Implement the approved task")
-    resumed = _make_orchestrator(temp_repo, continue_run=True, max_cycles=1)
+    resumed = _make_orchestrator(
+        temp_repo, continue_run=True, max_cycles=1, approve_designs=False, approve_plans=False
+    )
     try:
         with stub_cli.patch(resumed):
             assert resumed.run() == 0
@@ -187,7 +189,7 @@ def test_continue_rejected_design_from_checkpoint(temp_repo, stub_cli, manually_
         assert first_resumed_call.role == "author"
         assert str(design_file) in first_resumed_call.prompt
         assert feedback in first_resumed_call.prompt
-    assert "- [x] Stub task from plan" in (work_dir / "tasklist.md").read_text(encoding="utf-8")
+    assert "- [x] **Stub task from plan**" in (work_dir / "tasklist.md").read_text(encoding="utf-8")
     assert not (work_dir / "state.json").exists()
 
 
@@ -201,7 +203,7 @@ def test_resume_plan_executes_approved_ids_after_backlog_reorder(temp_repo, stub
     tasklist = work_dir / "tasklist.md"
     tasklist.write_text("# Tasklist\n\n- [ ] Unrelated backlog task\n", encoding="utf-8")
     design = _write_design_file(temp_repo)
-    stub_cli.add(role="author", output="Task added.", side_effect=_write_task)
+    stub_cli.add(role="author", output=proposed_task())
     stub_cli.add(role="reviewer", output=_PLAN_REVIEW_APPROVED)
     first = _make_orchestrator(temp_repo, approve_plans=True)
     try:
@@ -220,8 +222,7 @@ def test_resume_plan_executes_approved_ids_after_backlog_reorder(temp_repo, stub
     assert checkpoint["completed_stage"] == "plan"
     assert len(checkpoint["items"][0]["metadata"]["approved_task_ids"]) == 1
     tasklist.write_text(
-        "# Tasklist\n\n- [ ] Late unrelated ready task\n- [ ] Stub task from plan\n"
-        "- [ ] Unrelated backlog task\n",
+        "# Tasklist\n\n- [ ] Late unrelated ready task\n- [ ] Unrelated backlog task\n",
         encoding="utf-8",
     )
 
@@ -229,7 +230,7 @@ def test_resume_plan_executes_approved_ids_after_backlog_reorder(temp_repo, stub
         (repo / "impl.py").write_text("def stub(): pass\n", encoding="utf-8")
         current = tasklist.read_text(encoding="utf-8")
         tasklist.write_text(
-            current.replace("- [ ] Stub task from plan", "- [x] Stub task from plan"),
+            current.replace("- [ ] **Stub task from plan**", "- [x] **Stub task from plan**"),
             encoding="utf-8",
         )
 
@@ -246,7 +247,7 @@ def test_resume_plan_executes_approved_ids_after_backlog_reorder(temp_repo, stub
 
     assert "Stub task from plan" in stub_cli.calls[2].prompt
     final = tasklist.read_text(encoding="utf-8")
-    assert "- [x] Stub task from plan" in final
+    assert "- [x] **Stub task from plan**" in final
     assert "- [ ] Late unrelated ready task" in final
     assert "- [ ] Unrelated backlog task" in final
     assert not (work_dir / "state.json").exists()
@@ -627,14 +628,6 @@ _DESIGN_STUB_ID = "add-caching"
 # ---------------------------------------------------------------------------
 
 
-def _write_task(repo: Path) -> None:
-    """Append a single unchecked task to the tasklist."""
-    tasklist_path = repo / ".millstone" / "tasklist.md"
-    content = tasklist_path.read_text()
-    content += "\n- [ ] Stub task from plan\n"
-    tasklist_path.write_text(content)
-
-
 def _make_code_change(repo: Path) -> None:
     """Implement and check off the selected task before review."""
     (repo / "impl.py").write_text("def stub(): pass\n")
@@ -746,7 +739,7 @@ class TestContinueAfterCompleteGate:
         )
         orch_for_checkpoint.cleanup()
 
-        stub_cli.add(role="author", output="Tasks added.", side_effect=_write_task)
+        stub_cli.add(role="author", output=proposed_task())
         stub_cli.add(role="reviewer", output=_PLAN_REVIEW_APPROVED)
 
         stub_cli.add(role="author", output="Implemented.", side_effect=_make_code_change)
@@ -803,7 +796,7 @@ class TestContinueAfterCompleteGate:
         stub_cli.add(role="author", output="Design created.", side_effect=_write_design_stub)
         stub_cli.add(role="reviewer", output=_DESIGN_REVIEW_APPROVED)
 
-        stub_cli.add(role="author", output="Tasks added.", side_effect=_write_task)
+        stub_cli.add(role="author", output=proposed_task())
         stub_cli.add(role="reviewer", output=_PLAN_REVIEW_APPROVED)
 
         stub_cli.add(role="author", output="Implemented.", side_effect=_make_code_change)
@@ -833,7 +826,7 @@ class TestContinueAfterCompleteGate:
         assert exit_code == 0, f"Expected exit 0, got {exit_code}"
 
         tasklist = (temp_repo / ".millstone" / "tasklist.md").read_text()
-        assert "- [x] Stub task from plan" in tasklist, (
+        assert "- [x] **Stub task from plan**" in tasklist, (
             f"Expected pending task to be completed:\n{tasklist}"
         )
 

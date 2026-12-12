@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -317,3 +318,22 @@ def empty_repo(tmp_path) -> Path:
     os.chdir(repo_dir)
     yield repo_dir
     os.chdir(original_cwd)
+
+
+def proposed_task(title: str = "Stub task from plan") -> str:
+    return json.dumps(
+        {
+            "tasks": [
+                {
+                    "title": title,
+                    "id": "stub-plan",
+                    "description": "Implement the stub",
+                    "loc": 50,
+                    "tests": "pytest",
+                    "risk": "low",
+                    "criteria": "Stub works",
+                    "context": "impl.py",
+                }
+            ]
+        }
+    )

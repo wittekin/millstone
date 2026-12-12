@@ -66,3 +66,24 @@ model_reviewer = "gpt-6.2-sol"
 ```
 
 Command-line values override the repo settings. Each role uses its CLI's default model when its model setting is omitted. On `--continue`, repeat the overrides or use the saved repo settings. Add `--dry-run --verbose-header` to see the selected providers and models.
+
+### Reasoning effort
+
+Set effort separately for each role. The following example uses top-level keys.
+
+```toml
+cli_builder = "antigravity"
+effort_builder = "high"
+cli_reviewer = "codex"
+effort_reviewer = "xhigh"
+cli_analyzer = "codex"
+model_analyzer = "gpt-6.2-sol"
+effort_analyzer = "medium"
+```
+
+Use `--model-analyzer` or `--effort-reviewer xhigh` to override a saved value for one
+invocation. The effort flags also cover builder, analyzer, sanity, release-eng and
+sre. Use underscores in config keys. Unset effort leaves the provider default
+alone. Codex receives `model_reasoning_effort` and Antigravity receives
+`--effort`. Other providers reject configured effort when the role runs.
+Choose a level supported by the selected model.

@@ -43,6 +43,24 @@ Run with coverage:
 pytest --cov=. --cov-report=term-missing
 ```
 
+To check an installed release with real Codex sessions, set `MILLSTONE_RELEASE_EXE`
+to the installed executable's absolute path and run:
+
+```bash
+pytest --run-real-cli -s tests/e2e/test_e2e_release_handoff.py
+```
+
+The cases run in temporary Git repositories. The timeout case reorders a Markdown
+backlog before resume. The teaching case uses native `tk` tickets and executes
+only the first ready lesson task. These cases record the approved and completed
+task IDs, test output, and commit in `.millstone/release-smoke.json` in its test repository.
+
+The Powerhouse recovery case runs the current Python checkout in a third temporary
+repository. It injects a malformed status and a manual ticket into real planning
+responses, resumes after review rejection and checks the original note hashes,
+operator checklist and published IDs. Its report is `.millstone/recovery-smoke.json`.
+Set `MILLSTONE_SMOKE_PLANNER=antigravity` to pair Antigravity with the Codex reviewer.
+
 Run the local pre-push CI subset manually:
 
 ```bash

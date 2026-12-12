@@ -227,7 +227,7 @@ def _build_gates(
     if config.get("approve_plans", True):
         gates["plan"] = ApprovalGate(
             after_stage="plan",
-            gate_name="Tasks added to tasklist",
+            gate_name="Review proposed tasks before publication",
         )
     return gates
 
@@ -367,7 +367,7 @@ def _build_from_plan(
         stages.append(ExecuteStage(orchestrator))
         pipeline = PipelineDefinition(stages=stages, gates=_filter_gates_to_stages(gates, stages))
     else:
-        pipeline = PipelineDefinition(stages=stages)
+        pipeline = PipelineDefinition(stages=stages, gates=_filter_gates_to_stages(gates, stages))
 
     return pipeline, [inject_design(args.plan)]
 

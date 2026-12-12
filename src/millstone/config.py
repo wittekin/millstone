@@ -163,6 +163,13 @@ DEFAULT_CONFIG = {
     "profile": "dev_implementation",  # Active profile for role alias resolution
     "cli_builder": None,  # CLI for builder role (None = use default)
     "cli_reviewer": None,  # CLI for reviewer role (None = use default)
+    "model_analyzer": None,
+    "effort_builder": None,
+    "effort_reviewer": None,
+    "effort_sanity": None,
+    "effort_analyzer": None,
+    "effort_release_eng": None,
+    "effort_sre": None,
     "model_builder": None,  # None = use the builder CLI's model default
     "model_reviewer": None,  # None = use the reviewer CLI's model default
     "cli_sanity": None,  # CLI for sanity check role

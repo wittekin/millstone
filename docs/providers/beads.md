@@ -95,4 +95,24 @@ This returns only unblocked tasks (the dependency graph is consulted server-side
 
 ## Snapshot / restore
 
-Snapshots store the set of current task ids; restore deletes any ids added since (`bd delete <id>`). Status changes and content edits made to pre-existing tasks are not reverted — beads' own history is the source of truth for those. This mirrors the scoped-rollback semantics used by the MCP provider.
+Millstone stores the IDs visible at the start of planning. On failure it requests
+`bd delete <id>` for IDs added since the snapshot. Concurrent additions can be
+mistaken for planner output. Keep other writers off this queue during planning.
+
+### Approval limitations
+
+In a disposable repository with bd 1.0.3 and embedded Dolt, a new open ticket
+appeared in `bd ready` immediately. The rollback command printed a deletion
+preview and left the rejected ticket ready. **Do not use a shared Beads queue
+for plans that require isolation.** Inspect the queue after a failed run.
+
+A future publisher should stage the plan locally until approval, then create
+deferred issues with a unique external reference per draft and task. Persist the
+returned IDs and reconcile external references on retry before creating anything.
+Install dependencies with `bd dep add <dependent> <prerequisite>`, verify the
+graph, then clear deferrals in reverse dependency order. An interrupted test
+with the first issue deferred left it absent from `bd ready`. After linking
+and clearing the deferrals only the prerequisite was ready. Closing it released
+the dependent. Deferrals expire, so they cannot serve as a permanent approval
+gate. This procedure describes a tested publication strategy. The current
+provider still writes directly.

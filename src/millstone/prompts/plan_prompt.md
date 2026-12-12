@@ -6,7 +6,12 @@ Current tasklist:
 
 {{TASKLIST_CONTENT}}
 
-Plan only the design's current scope. Treat later milestones as context. Map each current success criterion and proposed verification step to a specific task. Use the existing backlog to identify duplicates and prerequisites.
+Plan only the design's current scope. Treat later milestones as context. Classify each current criterion and verification step by who can perform it.
+Map implementation, automated safeguards and reproducible checks to builder tasks.
+Keep live deployment confirmation, publishing, signoff, tag movement and device checks on the operator checklist.
+For each true prerequisite name only the tasks that must wait. Post-release checks do not block implementation.
+Never invent tickets, placeholder dependencies or a release protocol for human actions.
+Treat existing context, evidence and gate records as read-only, even if they appear duplicated. Use the existing backlog to identify duplicates and prerequisites.
 
 Each task must be:
 - small enough to fit within `{{MAX_LOC}}` estimated LoC
@@ -33,7 +38,7 @@ Risk guidance:
 - `high`: security/data-sensitive, cross-cutting, migration-like, or hard to reverse
 
 Keep implementation and regression cases for one contract together when they fit. Record unresolved decisions that block current work as explicit prerequisites. Use the provider's native dependency mechanism when available.
-Do not modify existing tasks. Only append new ones.
+Leave the existing backlog unchanged. Propose only new tasks.
 
 {{TASKLIST_APPEND_INSTRUCTIONS}}
 
