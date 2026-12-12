@@ -243,6 +243,7 @@ class FileOpportunityProvider(OpportunityProviderBase):
                         description=description,
                         requires_design=requires_design,
                         design_ref=design_ref,
+                        priority=_meta_get(meta, "Priority"),
                         roi_score=roi_score,
                         raw=raw,
                     )
@@ -298,6 +299,7 @@ class FileOpportunityProvider(OpportunityProviderBase):
                         title=title,
                         status=OpportunityStatus.identified,
                         description=description,
+                        priority=_meta_get(meta, "Priority"),
                         roi_score=roi_score,
                         raw=raw,
                     )
@@ -368,6 +370,10 @@ class FileOpportunityProvider(OpportunityProviderBase):
         if opportunity.requires_design is not None:
             val = "true" if opportunity.requires_design else "false"
             parts.append(f"  - Requires Design: {val}")
+        if opportunity.priority:
+            parts.append(f"  - Priority: {opportunity.priority}")
+        if opportunity.roi_score is not None:
+            parts.append(f"  - ROI Score: {opportunity.roi_score}")
         if opportunity.description:
             parts.append(f"  - Description: {opportunity.description}")
         if opportunity.design_ref:

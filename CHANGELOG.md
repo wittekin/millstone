@@ -6,6 +6,13 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+## [0.6.31] - 2026-12-11
+
+### Changed
+
+- Show the source revision and availability of automated analysis signals. Carry reported issues and rollback context through review and revision.
+- Select opportunities by priority tier, then ROI. An explicit zero-finding outcome finishes analysis without selecting an earlier opportunity.
+
 ## [0.6.30] - 2026-12-11
 
 ### Changed

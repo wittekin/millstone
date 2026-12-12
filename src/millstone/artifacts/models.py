@@ -3,6 +3,7 @@
 These are pure data definitions with no imports from other millstone modules.
 """
 
+import math
 import re
 from dataclasses import dataclass, field
 from enum import Enum
@@ -65,6 +66,14 @@ class Opportunity:
     priority: str | None = None
     roi_score: float | None = None
     raw: str | None = None  # preserved raw markdown block for round-trip fidelity
+
+    @property
+    def selection_key(self) -> tuple[int, float]:
+        """Rank by priority first and ROI within a tier."""
+        tier = (self.priority or "").strip().lower()
+        rank = {"high": 2, "medium": 1, "low": 0}.get(tier, 1)
+        roi = self.roi_score
+        return rank, roi if roi is not None and math.isfinite(roi) else 0.0
 
     def validate(self) -> None:
         violations = []
