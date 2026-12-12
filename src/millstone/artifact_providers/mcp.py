@@ -263,7 +263,8 @@ class MCPTasklistProvider(TasklistProviderBase):
         cb = self._require_callback()
         prompt = (
             f"Use the {self._mcp_server} MCP to get the task with ID '{task_id}'. "
-            f"Output ONLY a JSON object with fields: id, title, status, context, criteria, tests, risk."
+            "Output ONLY a JSON object with fields: id, title, status, context, criteria, "
+            "acceptance_criteria, tests, risk, and dependency_ids (an array of prerequisite IDs if available)."
         )
         response = cb(prompt)
         try:
@@ -276,6 +277,7 @@ class MCPTasklistProvider(TasklistProviderBase):
         acceptance_criteria = item.get("acceptance_criteria") or []
         if isinstance(acceptance_criteria, str):
             acceptance_criteria = [acceptance_criteria]
+        dependencies = item.get("dependency_ids")
         return TasklistItem(
             task_id=item.get("id", task_id),
             title=item.get("title", ""),
@@ -285,6 +287,9 @@ class MCPTasklistProvider(TasklistProviderBase):
             acceptance_criteria=acceptance_criteria,
             tests=item.get("tests"),
             risk=item.get("risk"),
+            dependency_ids=[dep for dep in dependencies if isinstance(dep, str)]
+            if isinstance(dependencies, list)
+            else [],
         )
 
     def get_snapshot(self) -> str:
@@ -413,7 +418,9 @@ class MCPTasklistProvider(TasklistProviderBase):
             ),
         }
 
-    def append_tasks(self, tasks: list[TasklistItem]) -> None:
+    def append_tasks(
+        self, tasks: list[TasklistItem], *, staging_reference: str | None = None
+    ) -> None:
         """Create new tasks via the configured MCP server."""
         cb = self._require_callback()
         label_clause = self._label_clause()
@@ -440,8 +447,32 @@ class MCPTasklistProvider(TasklistProviderBase):
                 prompt += f"- Context: {task.context}\n"
             if task.criteria:
                 prompt += f"- Acceptance criteria: {task.criteria}\n"
-            cb(prompt)
+            self._send_task_create(cb, prompt, task, staging_reference)
         self.invalidate_cache()
+
+    @staticmethod
+    def _send_task_create(
+        cb: Callable[[str], str], prompt: str, task: TasklistItem, staging_reference: str | None
+    ) -> None:
+        if staging_reference:
+            marker = f"Millstone staging reference: {staging_reference}/{task.task_id}"
+            if task.tests:
+                prompt += f"- Tests: {task.tests}\n"
+            if task.risk:
+                prompt += f"- Risk: {task.risk}\n"
+            prompt += (
+                f"\nFind any existing task carrying this exact description line: `{marker}`. "
+                "If found, reuse that task. Otherwise, create the task above and store that line "
+                "in its description. Return only JSON with `id` set to the task's canonical "
+                "server ID in either case.\n"
+            )
+        response = cb(prompt)
+        if staging_reference:
+            result = json.loads(_strip_json_fences(response))
+            canonical_id = result.get("id") if isinstance(result, dict) else None
+            if not isinstance(canonical_id, str) or not canonical_id.strip():
+                raise ValueError(f"MCP returned no canonical ID for {task.task_id!r}")
+            task.task_id = canonical_id
 
     def update_task(self, task: TasklistItem) -> None:
         """Update one existing task in place via the configured MCP server."""

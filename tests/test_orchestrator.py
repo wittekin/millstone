@@ -11100,7 +11100,7 @@ class TestTaskAtomizer:
             orch.cleanup()
 
     def test_run_plan_respects_max_split_attempts(self, temp_repo):
-        """run_plan stops splitting after max_split_attempts."""
+        """Exhausted split attempts roll back the invalid plan before review."""
         designs_dir = temp_repo / ".millstone" / "designs"
         designs_dir.mkdir(exist_ok=True)
         design_file = designs_dir / "test-design.md"
@@ -11139,10 +11139,10 @@ class TestTaskAtomizer:
 
                 result = orch.run_plan(str(design_file))
 
-            # Should have called: 1 initial + 2 split attempts + 1 review = 4 total
-            assert mock_claude.call_count == 4
-            assert result["success"] is True  # Tasks were added, just with warnings
-            assert result["validation"]["valid"] is False
+            assert mock_claude.call_count == 3  # Initial plan and two split attempts.
+            assert result["success"] is False
+            assert "Bad task" in result["error"]
+            assert tasklist.read_text() == "# Tasklist\n"
         finally:
             orch.cleanup()
 

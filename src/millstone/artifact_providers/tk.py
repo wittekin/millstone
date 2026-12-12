@@ -197,6 +197,7 @@ class TkTasklistProvider(TasklistProviderBase):
             context=metadata["context_file"] or metadata["context"],
             acceptance_criteria=acceptance,
             raw=ticket.body.strip() or None,
+            dependency_ids=sorted(ticket.values("deps")),
         )
 
     @staticmethod

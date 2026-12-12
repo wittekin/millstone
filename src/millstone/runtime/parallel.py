@@ -693,10 +693,7 @@ class ParallelOrchestrator:
         base_ref = self.orch.base_ref or base_branch
         base_ref_sha = self._rev_parse(base_ref)
 
-        if self._is_mcp_provider():
-            tasks = self._fetch_tasks_from_provider()
-        else:
-            tasks = self.orch._tasklist_manager.extract_all_task_ids()
+        tasks = self._task_records()
         max_tasks = max(0, int(self.orch.max_tasks))
         pending = [t for t in tasks if not t["checked"]][:max_tasks]
 
@@ -709,6 +706,18 @@ class ParallelOrchestrator:
         for t in pending:
             print(f"- {t['task_id']}: {t['title']}")
         return 0
+
+    def _task_records(self) -> list[dict]:
+        tasks = (
+            self._fetch_tasks_from_provider()
+            if self._is_mcp_provider()
+            else self.orch._tasklist_manager.extract_all_task_ids()
+        )
+        scope = self.orch._approved_task_ids
+        if scope is None:
+            return tasks
+        tasks_by_id = {task["task_id"]: task for task in tasks}
+        return [tasks_by_id[task_id] for task_id in scope if task_id in tasks_by_id]
 
     def run(self) -> int:
         if self.orch.dry_run:
@@ -750,10 +759,7 @@ class ParallelOrchestrator:
             tasklist=self.orch.tasklist,
             skip_tasklist_mark=use_mcp,
         )
-        if use_mcp:
-            tasks = self._fetch_tasks_from_provider()
-        else:
-            tasks = self.orch._tasklist_manager.extract_all_task_ids()
+        tasks = self._task_records()
         taskmap = {t["task_id"]: {"index": t["index"]} for t in tasks}
         self.parallel_state.save_taskmap(taskmap)
 
