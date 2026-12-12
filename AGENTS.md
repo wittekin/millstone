@@ -81,8 +81,8 @@ Analyze → Design → Plan → [Inner Loop]
 ```
 
 1. **Analyze** (`run_analyze()`): Agent verifies repository leads against the current checkout and writes supported opportunities through the active provider. An explicit `NO_OPPORTUNITIES` result finishes the run without selecting an earlier opportunity. Cycle selection uses priority first and ROI within a tier.
-2. **Design** (`run_design()`): Agent creates implementation spec → `.millstone/designs/<slug>.md`
-3. **Plan** (`run_plan()`): Agent breaks design into atomic tasks → appends to tasklist
+2. **Design** (`run_design()`): Agent scopes the implementation and writes it through the active provider. The default file path is `.millstone/designs/<slug>.md`. Linked designs keep the selected opportunity and its evidence through review and resume.
+3. **Plan** (`run_plan()`): Agent creates tasks for the design's current scope through the active tasklist provider. Mechanical validation and reviewer approval are required before the pipeline advances. Execution and resume use the approved task IDs.
 4. **Eval** (`run_eval()`): Run tests, capture results → `.millstone/evals/<timestamp>.json`
 5. **Cycle** (`run_cycle()`): Resolves a pipeline from pending tasks, roadmap goals, or fresh analysis, then chains forward with approval gates
 
@@ -101,7 +101,7 @@ Analyze → Design → Plan → [Inner Loop]
 - `run_analyze()` - Invoke analysis agent, persist opportunities via configured provider (default file: `.millstone/opportunities.md`)
 - `run_design()` - Invoke design agent, create design doc
 - `review_design()` - Review design for completeness
-- `run_plan()` - Invoke planning agent, append tasks to tasklist
+- `run_plan()` - Generate and review tasks, then return the approved task IDs
 - `run_cycle()` - Legacy cycle entry point; CLI outer-loop chaining now goes through the pipeline executor
 
 **State management**:
@@ -116,8 +116,8 @@ Built-in templates are in `src/millstone/prompts/` with `{{PLACEHOLDER}}` substi
 | `tasklist_prompt.md` | Builder: implement one task from tasklist |
 | `task_prompt.md` | Builder: implement direct --task |
 | `review_prompt.md` | Reviewer: evaluate changes |
-| `sanity_check_impl.md` | Validate implementation isn't gibberish |
-| `sanity_check_review.md` | Validate review isn't gibberish |
+| `sanity_check_impl.md` | Flag discrepancies between the pinned task and candidate changes |
+| `sanity_check_review.md` | Assess fallback feedback after a review fails to parse |
 | `commit_prompt.md` | Builder: draft a message for the approved changes |
 | `analyze_prompt.md` | Analysis agent: find opportunities |
 | `design_prompt.md` | Design agent: create implementation spec |

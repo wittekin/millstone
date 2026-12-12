@@ -6,6 +6,8 @@ Current tasklist:
 
 {{TASKLIST_CONTENT}}
 
+Plan only the design's current scope. Treat later milestones as context. Map each current success criterion and proposed verification step to a specific task. Use the existing backlog to identify duplicates and prerequisites.
+
 Each task must be:
 - small enough to fit within `{{MAX_LOC}}` estimated LoC
 - single-concern rather than bundling multiple goals
@@ -30,12 +32,12 @@ Risk guidance:
 - `medium`: user-visible, multi-file, or moderate coordination
 - `high`: security/data-sensitive, cross-cutting, migration-like, or hard to reverse
 
-If a task contains uncertainty or a choice, tell the builder how to update future tasks after the decision.
+Keep implementation and regression cases for one contract together when they fit. Record unresolved decisions that block current work as explicit prerequisites. Use the provider's native dependency mechanism when available.
 Do not modify existing tasks. Only append new ones.
 
 {{TASKLIST_APPEND_INSTRUCTIONS}}
 
-Output format:
+Task fields (use the provider instructions above to write them):
 
 ```markdown
 ### <Design Title> Implementation
@@ -44,6 +46,6 @@ Output format:
   - Est. LoC: <must be ≤{{MAX_LOC}}>
   - Tests: <verification step>
   - Risk: <low|medium|high>
-  - Criteria: <specific done condition>
-  - Context: <essential implementation context>
+  - Criteria: <observable outcome and relevant design criterion>
+  - Context: <files, boundaries, and prerequisite IDs the builder needs>
 ```

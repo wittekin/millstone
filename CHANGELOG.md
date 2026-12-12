@@ -6,6 +6,18 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+## [0.6.33] - 2026-12-12
+
+### Changed
+
+- Plan only the design's current scope. Give plan reviewers and revision agents the proposed task records, including provider dependencies.
+- Keep execution and resume within the approved task IDs, including provider-assigned IDs after staged tasks are published.
+
+### Fixed
+
+- Roll back mechanically invalid plans and require removal of reviewer-identified deferred tasks before approval.
+- Request plan review scores on a 0–10 scale and display out-of-range scores as unavailable.
+
 ## [0.6.32] - 2026-12-11
 
 ### Changed

@@ -12,6 +12,7 @@ from millstone.artifact_providers.protocols import (
     OpportunityProvider,
     TasklistProvider,
 )
+from millstone.artifact_providers.tk import TkTasklistProvider
 from millstone.artifacts.models import (
     Design,
     DesignStatus,
@@ -20,6 +21,7 @@ from millstone.artifacts.models import (
     TasklistItem,
     TaskStatus,
 )
+from millstone.artifacts.tasklist import TasklistManager
 from millstone.loops.outer import OuterLoopManager
 from millstone.loops.pipeline.cli import _build_analyze_selection
 from millstone.loops.pipeline.executor import PipelineExecutor
@@ -49,6 +51,101 @@ def _make_outer_manager(repo_dir: Path, **kwargs) -> OuterLoopManager:
 
 def _load_analyze_template(name: str) -> str:
     return files("millstone.prompts").joinpath(name).read_text(encoding="utf-8")
+
+
+def test_plan_rolls_back_invalid_tasks_before_approval(temp_repo):
+    tasklist = temp_repo / ".millstone" / "tasklist.md"
+    initial = tasklist.read_text(encoding="utf-8")
+    manager = _make_outer_manager(
+        temp_repo,
+        parse_task_metadata_callback=TasklistManager(temp_repo, str(tasklist))._parse_task_metadata,
+    )
+    design = manager.work_dir / "designs" / "timeout.md"
+    design.parent.mkdir(exist_ok=True)
+    design.write_text("# Design: Timeout\nStatus: reviewed\n", encoding="utf-8")
+
+    def author(_prompt):
+        tasklist.write_text(
+            initial + "\n- [ ] Preserve zero\n  - Est. LoC: 250\n", encoding="utf-8"
+        )
+        return "Created timeout task"
+
+    def reviewer(_prompt):
+        pytest.fail("Mechanically invalid tasks cannot be submitted for approval")
+
+    result = manager.run_plan(
+        str(design),
+        load_prompt_callback=_load_analyze_template,
+        run_agent_callback=author,
+        reviewer_callback=reviewer,
+    )
+
+    assert result["success"] is False
+    assert "Estimated LoC (250) exceeds maximum (200)" in result["error"]
+    assert tasklist.read_text(encoding="utf-8") == initial
+    assert "Status: reviewed" in design.read_text(encoding="utf-8")
+
+
+def test_plan_cannot_approve_deferred_tk_ticket_until_removed(temp_repo):
+    provider = TkTasklistProvider(temp_repo / ".tickets")
+    provider.append_tasks([TasklistItem("prior-board", "Prior reviewed practice", TaskStatus.done)])
+    manager = _make_outer_manager(temp_repo, tasklist_provider=provider, max_cycles=2)
+    design = manager.work_dir / "designs" / "teaching.md"
+    design.parent.mkdir(exist_ok=True)
+    design.write_text(
+        "# Design: Teaching\nStatus: reviewed\n## Scope\nDeliver the first lesson. Defer the tutor.\n",
+        encoding="utf-8",
+    )
+    deferred = provider.path / "later-tutor.md"
+    review_count = 0
+
+    def author(prompt):
+        if "Revise the existing" in prompt:
+            assert "Remove out-of-scope tasks: later-tutor." in prompt
+            assert "ID: fixed-lesson" in prompt and "Depends on: prior-board" in prompt
+            deferred.unlink()
+        else:
+            assert "prior-board: Prior reviewed practice (done)" in prompt
+            provider.append_tasks(
+                [
+                    TasklistItem(
+                        "fixed-lesson",
+                        "Fixed terminal lesson",
+                        TaskStatus.todo,
+                        tests="rubric check",
+                    ),
+                    TasklistItem("later-tutor", "Add an opt-in tutor", TaskStatus.todo),
+                ]
+            )
+            lesson = provider.path / "fixed-lesson.md"
+            lesson.write_text(
+                lesson.read_text(encoding="utf-8").replace("deps: []", "deps: [prior-board]"),
+                encoding="utf-8",
+            )
+        return "Updated proposed tickets"
+
+    def reviewer(prompt):
+        nonlocal review_count
+        review_count += 1
+        assert "ID: fixed-lesson" in prompt and "Depends on: prior-board" in prompt
+        assert "rubric check" in prompt
+        off_scope = ["later-tutor"] if review_count == 1 else []
+        return json.dumps(
+            {"verdict": "APPROVED", "feedback": [], "out_of_scope_task_ids": off_scope}
+        )
+
+    result = manager.run_plan(
+        str(design),
+        load_prompt_callback=_load_analyze_template,
+        run_agent_callback=author,
+        reviewer_callback=reviewer,
+    )
+
+    assert review_count == 2
+    assert result["success"] is True
+    assert result["approved_task_ids"] == ["fixed-lesson"]
+    assert provider.get_task("later-tutor") is None
+    assert provider.get_task("prior-board").status is TaskStatus.done
 
 
 def test_analyze_labels_cached_test_failure_as_stale(temp_repo, monkeypatch):
@@ -241,6 +338,23 @@ def test_design_and_plan_reviews_fail_closed(temp_repo, output):
     for review in (design_review, plan_review):
         assert review["approved"] is False
         assert review["verdict"] == "NEEDS_REVISION"
+
+
+@pytest.mark.parametrize(("score", "display"), [(9.5, "Score: 9.5/10"), (100, "Score unavailable")])
+def test_plan_review_displays_only_scores_in_range(temp_repo, capsys, score, display):
+    manager = _make_outer_manager(temp_repo)
+
+    result = manager.review_plan(
+        "design.md",
+        "- [ ] Implement design",
+        load_prompt_callback=lambda _: "",
+        run_agent_callback=lambda _: json.dumps({"verdict": "APPROVED", "score": score}),
+        design_content="A design",
+    )
+
+    assert result["approved"] is True
+    assert result["score"] == score
+    assert f"Verdict: APPROVED ({display})" in capsys.readouterr().out
 
 
 def test_opportunity_review_rejects_conflicting_verdicts(temp_repo):

@@ -20,6 +20,9 @@ from millstone.artifact_providers.mcp import (
     MCPOpportunityProvider,
     MCPTasklistProvider,
 )
+from millstone.loops.pipeline.executor import PipelineCheckpoint, PipelineExecutor
+from millstone.loops.pipeline.pipeline import PipelineDefinition
+from millstone.loops.pipeline.stages import ExecuteStage
 from millstone.runtime.orchestrator import Orchestrator
 
 # ---------------------------------------------------------------------------
@@ -798,6 +801,51 @@ def _make_tasklist_orchestrator(
 
 class TestPlanStaging:
     """Plan phase with MCP + approve_plans writes to staging file."""
+
+    def test_resume_uses_canonical_ids_for_approved_staged_tasks(self, temp_repo):
+        orchestrator = _make_tasklist_orchestrator(temp_repo)
+        staging_path = temp_repo / ".millstone" / "tasklist-staged-scope.md"
+        staging_path.write_text(
+            "- [ ] Add caching\n  - ID: planned-cache\n- [ ] Unrelated staged task\n  - ID: unrelated\n",
+            encoding="utf-8",
+        )
+        checkpoint = PipelineCheckpoint(
+            completed_stage="plan",
+            stage_index=0,
+            items=[
+                {
+                    "kind": "worklist",
+                    "artifact_id": "cache-plan",
+                    "metadata": {
+                        "staging_file": str(staging_path),
+                        "approved_task_ids": ["planned-cache"],
+                    },
+                }
+            ],
+            pending_mcp_syncs=[
+                {
+                    "type": "tasks",
+                    "staging_file": str(staging_path),
+                    "approved_task_ids": ["planned-cache"],
+                }
+            ],
+        )
+        pipeline = PipelineDefinition(stages=[ExecuteStage(orchestrator)])
+        orchestrator.save_outer_loop_checkpoint("plan", pipeline_checkpoint=checkpoint.to_dict())
+        with (
+            patch.object(orchestrator, "run_agent", return_value='{"id":"ENG-9"}') as agent,
+            patch.object(orchestrator, "run_approved_plan", return_value=0) as execute,
+        ):
+            assert PipelineExecutor(pipeline, orchestrator).run(resume_from=checkpoint) == 0
+
+        agent.assert_called_once()
+        assert "tasklist-staged-scope/planned-cache" in agent.call_args.args[0]
+        assert "Unrelated staged task" not in agent.call_args.args[0]
+        execute.assert_called_once_with(["ENG-9"])
+        saved = orchestrator.load_state()["outer_loop"]["pipeline_checkpoint"]
+        assert saved["items"][0]["metadata"]["approved_task_ids"] == ["ENG-9"]
+        assert not saved["pending_mcp_syncs"]
+        orchestrator.cleanup()
 
     def test_run_cycle_plan_gate_persists_pending_sync(self, temp_repo: Path) -> None:
         """run_cycle() with MCP tasklist + approve_plans saves pending_mcp_syncs."""

@@ -198,7 +198,9 @@ class JiraTasklistProvider(MCPTasklistProvider):
         cb(prompt)
         self.invalidate_cache()
 
-    def append_tasks(self, tasks: list[TasklistItem]) -> None:
+    def append_tasks(
+        self, tasks: list[TasklistItem], *, staging_reference: str | None = None
+    ) -> None:
         """Create new Jira issues via agent callback."""
         cb = self._require_callback()
         filter_clauses = self._filter_clauses()
@@ -220,7 +222,7 @@ class JiraTasklistProvider(MCPTasklistProvider):
                 prompt += f"- Context: {task.context}\n"
             if task.criteria:
                 prompt += f"- Acceptance criteria: {task.criteria}\n"
-            cb(prompt)
+            self._send_task_create(cb, prompt, task, staging_reference)
         self.invalidate_cache()
 
     def get_prompt_placeholders(self) -> dict[str, str]:

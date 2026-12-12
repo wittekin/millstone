@@ -554,6 +554,7 @@ class Orchestrator:
         self._current_task_text: str = ""  # Current task text for review metrics
         self._selected_task_item: TasklistItem | None = None
         self._resumed_task_state: dict[str, Any] | None = None
+        self._approved_task_ids: tuple[str, ...] | None = None
         self._tasklist_fix_scope_active: bool = False
         self._task_impossible_decision: ReviewDecision | None = None
         self._task_previous_diff: str | None = (
@@ -885,7 +886,7 @@ class Orchestrator:
 
         provider = self._outer_loop_manager.tasklist_provider
 
-        if isinstance(provider, FileTasklistProvider):
+        if isinstance(provider, FileTasklistProvider) and self._approved_task_ids is None:
             return self._tasklist_manager.has_remaining_tasks()
 
         # Remote / non-file provider (MCP, beads, jira, ...): query the
@@ -895,8 +896,30 @@ class Orchestrator:
         invalidate_cache = getattr(provider, "invalidate_cache", None)
         if callable(invalidate_cache):
             invalidate_cache()
+        if self._approved_task_ids is not None:
+            return self._next_ready_task() is not None
         tasks = provider.list_tasks()
         return any(t.status in (TaskStatus.todo, TaskStatus.in_progress) for t in tasks)
+
+    def _next_ready_task(self) -> TasklistItem | None:
+        provider = self._outer_loop_manager.tasklist_provider
+        list_ready = getattr(provider, "list_ready_tasks", None)
+        pending = (
+            list_ready()
+            if callable(list_ready)
+            else (
+                item
+                for item in provider.list_tasks()
+                if item.status in (TaskStatus.todo, TaskStatus.in_progress)
+            )
+        )
+        if self._approved_task_ids is None:
+            return next(iter(pending), None)
+        ready_by_id = {task.task_id: task for task in pending}
+        return next(
+            (ready_by_id[task_id] for task_id in self._approved_task_ids if task_id in ready_by_id),
+            None,
+        )
 
     def _setup_work_dir(self):
         """Create work directory and ensure it's gitignored."""
@@ -1032,7 +1055,7 @@ class Orchestrator:
 
     def _build_state_snapshot(self, halt_reason: str = "") -> dict[str, Any]:
         """Build the standard state payload for resumable halts."""
-        state = {
+        state: dict[str, Any] = {
             "current_task_num": self.current_task_num,
             "builder_session_id": self.builder_session_id,
             "reviewer_session_id": self.reviewer_session_id,
@@ -1044,6 +1067,8 @@ class Orchestrator:
             "timestamp": datetime.now().isoformat(),
         }
         state.update(self._selected_task_state_snapshot())
+        if self._approved_task_ids is not None:
+            state["approved_task_ids"] = list(self._approved_task_ids)
         return state
 
     def _serialize_task_item(self, task: TasklistItem | None) -> dict[str, Any] | None:
@@ -3399,7 +3424,11 @@ class Orchestrator:
             with contextlib.suppress(json.JSONDecodeError, OSError):
                 state = json.loads(state_file.read_text())
         outer = state.get("outer_loop", {})
-        outer["pending_mcp_syncs"] = pending_syncs
+        checkpoint = outer.get("pipeline_checkpoint")
+        if checkpoint:
+            checkpoint["pending_mcp_syncs"] = pending_syncs
+        else:
+            outer["pending_mcp_syncs"] = pending_syncs
         state["outer_loop"] = outer
         state_file.write_text(json.dumps(state, indent=2))
 
@@ -3439,6 +3468,13 @@ class Orchestrator:
             if not staging_path.is_absolute():
                 staging_path = self.repo_dir / staging_file
             if not staging_path.exists():
+                tracked = entry.get("approved_task_ids")
+                if (
+                    tracked
+                    and set(tracked).issubset(entry.get("task_id_map", {}))
+                    and Path(f"{staging_path}.synced").exists()
+                ):
+                    continue  # Saved canonical IDs survived a halt after the archive step.
                 raise FileNotFoundError(
                     f"Staging file not found: {staging_path}. "
                     "Cannot sync pending MCP writes. The file may have been "
@@ -3580,7 +3616,13 @@ class Orchestrator:
                 for i, task in enumerate(tasks):
                     if i < last_synced:
                         continue
-                    task_provider.append_tasks([task])
+                    approved_ids = entry.get("approved_task_ids")
+                    if approved_ids is None:
+                        task_provider.append_tasks([task])
+                    elif task.task_id in approved_ids:
+                        local_id = task.task_id
+                        task_provider.append_tasks([task], staging_reference=staging_path.stem)
+                        entry.setdefault("task_id_map", {})[local_id] = task.task_id
                     synced_count += 1
                     entry["last_synced_index"] = i + 1
                     self._persist_pending_mcp_syncs(pending_syncs)
@@ -3646,7 +3688,8 @@ class Orchestrator:
                 result = executor.run(resume_from=checkpoint)
             finally:
                 self.continue_run = was_continuing
-            if result == 0 and not enforce_gates:
+            saved = self.load_state() if result == 0 and not enforce_gates else None
+            if result == 0 and not enforce_gates and not (saved or {}).get("approved_task_ids"):
                 self.clear_state()
             return result
 
@@ -4145,17 +4188,7 @@ class Orchestrator:
                 restored_task_state.get("selected_task_item")
             )
         else:
-            ready = getattr(provider, "list_ready_tasks", None)
-            pending = (
-                ready()
-                if callable(ready)
-                else (
-                    item
-                    for item in provider.list_tasks()
-                    if item.status in (TaskStatus.todo, TaskStatus.in_progress)
-                )
-            )
-            selected = next(iter(pending), None)
+            selected = self._next_ready_task()
             if selected is None:
                 progress("No task remained available to pin.")
                 return False
@@ -4937,9 +4970,15 @@ class Orchestrator:
         from millstone.artifact_providers.file import FileTasklistProvider
 
         provider = self._outer_loop_manager.tasklist_provider
-        if isinstance(provider, (FileTasklistProvider, TkTasklistProvider)):
+        if self._approved_task_ids is not None or isinstance(
+            provider, (FileTasklistProvider, TkTasklistProvider)
+        ):
             with contextlib.suppress(OSError, ValueError):
-                return sum(task.status != TaskStatus.done for task in provider.list_tasks())
+                return sum(
+                    task.status != TaskStatus.done
+                    and (self._approved_task_ids is None or task.task_id in self._approved_task_ids)
+                    for task in provider.list_tasks()
+                )
         return "unknown"
 
     def _print_run_summary(
@@ -5072,6 +5111,22 @@ class Orchestrator:
         print("=== END DRY RUN ===")
         return 0
 
+    def run_approved_plan(self, task_ids: list[str]) -> int:
+        """Run only the approved worklist through the normal task loop."""
+        previous = self._approved_task_ids
+        self._approved_task_ids = tuple(task_ids)
+        if (
+            self._resumed_task_state
+            and self._resumed_task_state.get("current_task_id") not in task_ids
+        ):
+            self._resumed_task_state = None
+            self.builder_session_id = None
+            self.reviewer_session_id = None
+        try:
+            return self.run()
+        finally:
+            self._approved_task_ids = previous
+
     def run(self) -> int:
         """Run the orchestration loop. Returns exit code."""
         if isinstance(self._outer_loop_manager.tasklist_provider, TkTasklistProvider):
@@ -5084,12 +5139,34 @@ class Orchestrator:
         # Worktree control plane: must run before dry-run handling so it can
         # provide its own dry-run behavior (worktree layout plan).
         if self.parallel_enabled:
+            if self.continue_run:
+                parallel_saved = self.load_state() or {}
+                outer = parallel_saved.get("outer_loop") or {}
+                checkpoint = outer.get("pipeline_checkpoint") or {}
+                if any(
+                    i.get("metadata", {}).get("approved_task_ids") is not None
+                    for i in checkpoint.get("items", [])
+                ):
+                    return self._resume_from_stage(outer["stage"], outer, enforce_gates=False) or 0
+                if (
+                    self._approved_task_ids is None
+                    and parallel_saved.get("approved_task_ids") is not None
+                ):
+                    self._approved_task_ids = tuple(parallel_saved["approved_task_ids"])
             if sys.platform == "win32" and not self.dry_run:
                 raise PreflightError("Parallel worktree execution requires a POSIX platform.")
 
             from millstone.runtime.parallel import ParallelOrchestrator
 
-            return ParallelOrchestrator(self).run()
+            parallel_result = ParallelOrchestrator(self).run()
+            if self._approved_task_ids is not None and not self.dry_run:
+                if parallel_result != 0 or self._remaining_count() != 0:
+                    self.save_state(
+                        halt_reason="max_tasks_reached" if parallel_result == 0 else "parallel_halt"
+                    )
+                else:
+                    self.clear_state()
+            return parallel_result
 
         # Handle dry-run mode
         if self.dry_run:
@@ -5105,6 +5182,8 @@ class Orchestrator:
         if self.continue_run:
             state = self.load_state()
             if state:
+                if self._approved_task_ids is None and state.get("approved_task_ids") is not None:
+                    self._approved_task_ids = tuple(state["approved_task_ids"])
                 print("=== CONTINUING FROM SAVED STATE ===")
                 print(f"Halted at: {state.get('timestamp', 'unknown')}")
                 print(f"Reason: {state.get('halt_reason', 'unknown')}")
@@ -5143,7 +5222,10 @@ class Orchestrator:
                             0, 0, "outer_loop_resume", run_start_time, remaining="unknown"
                         )
                         return result
-                elif not review_pending:
+                elif not review_pending and state.get("halt_reason") not in (
+                    "max_tasks_reached",
+                    "approved_tasks_blocked",
+                ):
                     # Inner-loop resume (LoC/sensitive-file halt): user has
                     # already reviewed the diff, so skip mechanical checks.
                     self._skip_mechanical_checks = True
@@ -5291,6 +5373,16 @@ class Orchestrator:
                 )
                 if not review_pending and not self.has_remaining_tasks():
                     remaining = self._remaining_count()
+                    if (
+                        self._approved_task_ids is not None
+                        and isinstance(remaining, int)
+                        and remaining > 0
+                    ):
+                        progress(
+                            f"=== NO RUNNABLE APPROVED TASKS === {remaining} unfinished task(s)"
+                        )
+                        self.save_state(halt_reason="approved_tasks_blocked")
+                        return 1
                     reason = "no_remaining_tasks"
                     if isinstance(remaining, int) and remaining > 0:
                         reason = "no_runnable_tasks"
@@ -5388,7 +5480,10 @@ class Orchestrator:
                 result="SUCCESS",
                 tasks_completed=str(tasks_completed),
             )
-            self.clear_state()  # Clear state on success
+            if self._approved_task_ids is not None and self._remaining_count() != 0:
+                self.save_state(halt_reason="max_tasks_reached")
+            else:
+                self.clear_state()
             self._print_run_summary(
                 tasks_completed,
                 tasks_failed,

@@ -236,6 +236,7 @@ class PlanStage:
                         "staging_file": result["staging_file"],
                         "last_synced_index": 0,
                         "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        "approved_task_ids": result.get("approved_task_ids"),
                     }
                 )
 
@@ -249,6 +250,8 @@ class PlanStage:
                     metadata={
                         "tasks_added": tasks_added,
                         "design_path": str(item.artifact_id),
+                        "approved_task_ids": result.get("approved_task_ids"),
+                        "staging_file": result.get("staging_file"),
                     },
                 )
             )
@@ -263,8 +266,7 @@ class PlanStage:
 class ExecuteStage:
     """Wraps ``orchestrator.run()`` (inner loop).  Terminal stage.
 
-    Takes a WORKLIST signal — the actual task data lives in the tasklist
-    provider, not in the StageItem payloads.
+    Plan outputs carry the approved IDs. An injected worklist uses the backlog.
     """
 
     name = "execute"
@@ -275,7 +277,14 @@ class ExecuteStage:
         self._orch = orchestrator
 
     def execute(self, inputs: list[StageItem]) -> StageResult:
-        exit_code = self._orch.run()
+        scopes = [item.metadata.get("approved_task_ids") for item in inputs]
+        if any(scope is not None for scope in scopes):
+            approved_ids = list(
+                dict.fromkeys(task_id for scope in scopes if scope for task_id in scope)
+            )
+            exit_code = self._orch.run_approved_plan(approved_ids)
+        else:
+            exit_code = self._orch.run()
         return StageResult(
             success=(exit_code == 0),
             error=f"Inner loop exited with code {exit_code}" if exit_code != 0 else None,

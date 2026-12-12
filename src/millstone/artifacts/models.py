@@ -146,6 +146,7 @@ class TasklistItem:
     acceptance_criteria: list[str] = field(default_factory=list)
     context: str | None = None
     raw: str | None = None  # preserved raw markdown block
+    dependency_ids: list[str] = field(default_factory=list)
 
     def validate(self) -> None:
         violations = []

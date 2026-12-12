@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from millstone.artifact_providers.file import FileDesignProvider, FileOpportunityProvider
 from millstone.artifact_providers.protocols import (
@@ -59,7 +60,7 @@ with contextlib.suppress(Exception):
 
 if TYPE_CHECKING:
     # Avoid circular import - only used for type hints
-    from millstone.artifacts.models import Design, Opportunity
+    from millstone.artifacts.models import Design, Opportunity, TasklistItem
 
 # For C2+ remote provider writes, construct intents like:
 # EffectIntent(
@@ -323,8 +324,8 @@ class OuterLoopManager:
         return self.approve_plans and isinstance(self.tasklist_provider, MCPTasklistProvider)
 
     def _get_task_staging_path(self) -> Path:
-        """Return the local file path used for staging tasks."""
-        return self.work_dir / "tasklist-staged.md"
+        """Give each plan its own staging file so partial batches can resume independently."""
+        return self.work_dir / f"tasklist-staged-{uuid4().hex}.md"
 
     # =========================================================================
     # Roadmap helpers
@@ -1744,6 +1745,8 @@ class OuterLoopManager:
         load_prompt_callback: Callable[[str], str] | None = None,
         run_agent_callback: Callable[..., str] | None = None,
         log_callback: Callable[..., None] | None = None,
+        *,
+        design_content: str | None = None,
     ) -> dict:
         """Review a proposed plan for structural integrity and quality.
 
@@ -1776,11 +1779,12 @@ class OuterLoopManager:
         design_file = Path(design_path)
         if not design_file.is_absolute():
             design_file = self.repo_dir / design_file
-        if design_file.exists():
-            design_content = read_project_text(design_file)
-        else:
-            design = self.design_provider.get_design(design_file.stem)
-            design_content = design.body if design is not None else "Design file not found."
+        if design_content is None:
+            if design_file.exists():
+                design_content = read_project_text(design_file)
+            else:
+                design = self.design_provider.get_design(design_file.stem)
+                design_content = design.body if design is not None else "Design file not found."
 
         # Load and substitute the review prompt
         review_prompt = load_prompt_callback("plan_review_prompt.md")
@@ -1797,15 +1801,22 @@ class OuterLoopManager:
         output = run_agent_callback(review_prompt)
 
         result_data = parse_review_json(output)
+        out_of_scope: list[str] = []
         if (
             result_data is not None
             and result_data.get("verdict") in ("APPROVED", "NEEDS_REVISION")
             and is_string_list(result_data.get("feedback", []))
             and type(result_data.get("score", 0)) in (int, float)
+            and is_string_list(result_data.get("out_of_scope_task_ids", []))
+            and set(result_data.get("out_of_scope_task_ids", [])).issubset(proposed_task_ids or [])
         ):
             verdict = result_data["verdict"]
             feedback = result_data.get("feedback", [])
             score = result_data.get("score", 0)
+            out_of_scope = result_data.get("out_of_scope_task_ids", [])
+            if out_of_scope:
+                verdict = "NEEDS_REVISION"
+                feedback = [*feedback, f"Remove out-of-scope tasks: {', '.join(out_of_scope)}."]
         else:
             verdict = "NEEDS_REVISION"
             feedback = ["Failed to parse review output."]
@@ -1820,6 +1831,7 @@ class OuterLoopManager:
             "feedback": feedback,
             "score": score,
             "output": output,
+            "out_of_scope_task_ids": out_of_scope,
         }
 
         if log_callback:
@@ -1832,7 +1844,8 @@ class OuterLoopManager:
 
         print()
         print("=== Plan Review ===")
-        print(f"Verdict: {verdict} (Score: {score}/10)")
+        score_display = f"Score: {score}/10" if 0 <= score <= 10 else "Score unavailable"
+        print(f"Verdict: {verdict} ({score_display})")
         if feedback:
             print("Feedback:")
             for item in feedback:
@@ -2110,6 +2123,28 @@ class OuterLoopManager:
     # Planning
     # =========================================================================
 
+    @staticmethod
+    def _format_plan_tasks(tasks: list[TasklistItem]) -> str:
+        blocks = []
+        for task in tasks:
+            lines = [f"- [ ] {task.title} (ID: {task.task_id}, status: {task.status.value})"]
+            if task.dependency_ids:
+                lines.append(f"  Depends on: {', '.join(task.dependency_ids)}")
+            if task.raw:
+                lines.append(task.raw)
+            else:
+                for label, value in (
+                    ("Tests", task.tests),
+                    ("Criteria", task.criteria),
+                    ("Risk", task.risk),
+                    ("Context", task.context),
+                ):
+                    if value:
+                        lines.append(f"  {label}: {value}")
+                lines.extend(f"  - {criterion}" for criterion in task.acceptance_criteria)
+            blocks.append("\n".join(lines))
+        return "\n\n".join(blocks) or "No tasks."
+
     def run_plan(
         self,
         design_path: str,
@@ -2164,6 +2199,7 @@ class OuterLoopManager:
                 f"[staging] MCP write deferred — approval gate active; writing to {staging_path}"
             )
             staging_path.parent.mkdir(parents=True, exist_ok=True)
+            staging_path.touch(exist_ok=False)
             _staging_stack.enter_context(self.tasklist_provider.staging(staging_path))
 
         # Use passed constraints or fall back to instance variable
@@ -2249,6 +2285,7 @@ class OuterLoopManager:
         # We snapshot IDs immediately before and after each agent call, so
         # external tasks added on shared MCP backlogs between calls are excluded.
         planner_task_ids: set[str] = set()
+        excluded_task_ids: set[str] = set()
 
         tasklist_placeholders = self.tasklist_provider.get_prompt_placeholders()
 
@@ -2271,15 +2308,20 @@ class OuterLoopManager:
             # Also remove any IDs the agent deleted during a split/fix
             planner_task_ids.intersection_update(ids_after_call)
 
-        def produce_tasks(feedback: str | None = None) -> list[str]:
+        def candidate_tasks() -> list[TasklistItem]:
+            tasks = [
+                t for t in self.tasklist_provider.list_tasks() if t.task_id in planner_task_ids
+            ]
+            if self._is_mcp_provider():
+                return [self.tasklist_provider.get_task(t.task_id) or t for t in tasks]
+            return tasks
+
+        def produce_tasks(feedback: str | None = None) -> list[TasklistItem]:
             """Inner producer that handles both initial generation and refinement."""
             if feedback:
                 # Get tasks the agent added so far for the fix prompt.
                 # No restore here — agent edits the existing tasks in place.
-                current_tasks = [
-                    t for t in self.tasklist_provider.list_tasks() if t.task_id in planner_task_ids
-                ]
-                current_added = "\n".join(f"- [ ] {t.raw or t.title}" for t in current_tasks)
+                current_added = self._format_plan_tasks(candidate_tasks())
 
                 fix_prompt = load_prompt_callback("plan_fix_prompt.md")
                 fix_prompt = fix_prompt.replace("{{DESIGN_CONTENT}}", design_content)
@@ -2293,7 +2335,13 @@ class OuterLoopManager:
                 # Initial generation
                 plan_prompt = load_prompt_callback("plan_prompt.md")
                 plan_prompt = plan_prompt.replace("{{DESIGN_CONTENT}}", design_content)
-                plan_prompt = plan_prompt.replace("{{TASKLIST_CONTENT}}", original_tasklist_content)
+                backlog = original_tasklist_content
+                if isinstance(self.tasklist_provider, TkTasklistProvider):
+                    backlog = "\n".join(
+                        f"- {t.task_id}: {t.title} ({t.status.value})"
+                        for t in self.tasklist_provider.list_tasks()
+                    )
+                plan_prompt = plan_prompt.replace("{{TASKLIST_CONTENT}}", backlog)
                 max_loc = self.task_constraints.get("max_loc", 200)
                 plan_prompt = plan_prompt.replace("{{MAX_LOC}}", str(max_loc))
                 plan_prompt = apply_provider_placeholders(plan_prompt, tasklist_placeholders)
@@ -2322,7 +2370,10 @@ class OuterLoopManager:
                     "{{VIOLATIONS}}", validation["violations_summary"]
                 )
                 split_prompt = split_prompt.replace(
-                    "{{TASKLIST_CONTENT}}", self.tasklist_provider.get_snapshot()
+                    "{{TASKLIST_CONTENT}}", self._format_plan_tasks(candidate_tasks())
+                )
+                split_prompt = split_prompt.replace(
+                    "{{MAX_LOC}}", str(self.task_constraints.get("max_loc", 200))
                 )
                 split_prompt = apply_provider_placeholders(split_prompt, tasklist_placeholders)
                 # Backward-compat: custom --prompts-dir templates may still use {{TASKLIST_PATH}}
@@ -2338,21 +2389,28 @@ class OuterLoopManager:
                 )
 
             state["validation"] = validation
-            tasks_after = self.tasklist_provider.list_tasks()
-            return [t.title for t in tasks_after if t.task_id in planner_task_ids]
+            return candidate_tasks()
 
-        def review_tasks(tasks: list[str]) -> dict:
-            added_content = "\n".join(f"- [ ] {t}" for t in tasks)
+        def review_tasks(tasks: list[TasklistItem]) -> dict:
+            still_excluded = sorted(planner_task_ids & excluded_task_ids)
+            if still_excluded:
+                return {
+                    "approved": False,
+                    "feedback": [f"Remove out-of-scope tasks: {', '.join(still_excluded)}."],
+                }
             try:
-                return self.review_plan(
+                review = self.review_plan(
                     design_path=design_path,
-                    plan_content=added_content,
-                    proposed_task_ids=sorted(planner_task_ids),
+                    design_content=design_content,
+                    plan_content=self._format_plan_tasks(tasks),
+                    proposed_task_ids=[t.task_id for t in tasks],
                     tasklist_placeholders=tasklist_placeholders,
                     load_prompt_callback=load_prompt_callback,
                     run_agent_callback=reviewer_callback or run_agent_callback,
                     log_callback=log_callback,
                 )
+                excluded_task_ids.update(review.get("out_of_scope_task_ids", []))
+                return review
             finally:
                 self._inject_agent_callbacks(run_agent_callback)
 
@@ -2362,6 +2420,10 @@ class OuterLoopManager:
             producer=produce_tasks,
             reviewer=review_tasks,
             is_approved=lambda v: v.get("approved", False),
+            validator=lambda _: (
+                state["validation"]["valid"],
+                state["validation"]["violations_summary"],
+            ),
             max_cycles=self.max_cycles,
         )
 
@@ -2405,6 +2467,7 @@ class OuterLoopManager:
             result = {
                 "success": True,
                 "tasks_added": tasks_added,
+                "approved_task_ids": [task.task_id for task in final_tasks],
                 "validation": state["validation"],
             }
             try:
@@ -2429,10 +2492,7 @@ class OuterLoopManager:
             print(f"Design: {design_path}")
             print(f"Tasks added: {tasks_added}")
 
-            if not state["validation"]["valid"]:
-                print("Warning: Some tasks still have constraint violations after attempts:")
-                print(state["validation"]["violations_summary"])
-            elif state["split_attempts"] > 0 or loop_result.cycles > 1:
+            if state["split_attempts"] > 0 or loop_result.cycles > 1:
                 print(
                     f"Tasks finalized after {loop_result.cycles} review cycle(s) and {state['split_attempts']} split attempt(s)"
                 )

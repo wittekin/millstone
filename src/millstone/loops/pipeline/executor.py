@@ -39,6 +39,7 @@ class PipelineCheckpoint:
         pipeline_stages: Ordered list of stage names from the original pipeline.
             Persisted so that resume reconstructs the same pipeline shape
             instead of inferring one from a canonical stage order.
+        partial_outputs: Outputs already approved before a batch stage halted.
     """
 
     completed_stage: str
@@ -48,6 +49,7 @@ class PipelineCheckpoint:
     pending_mcp_syncs: list[dict[str, Any]] = field(default_factory=list)
     completed_item_ids: list[str] = field(default_factory=list)
     pipeline_stages: list[str] = field(default_factory=list)
+    partial_outputs: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -58,6 +60,7 @@ class PipelineCheckpoint:
             "pending_mcp_syncs": self.pending_mcp_syncs,
             "completed_item_ids": self.completed_item_ids,
             "pipeline_stages": self.pipeline_stages,
+            "partial_outputs": self.partial_outputs,
         }
 
     @classmethod
@@ -70,6 +73,7 @@ class PipelineCheckpoint:
             pending_mcp_syncs=d.get("pending_mcp_syncs", []),
             completed_item_ids=d.get("completed_item_ids", []),
             pipeline_stages=d.get("pipeline_stages", []),
+            partial_outputs=d.get("partial_outputs", []),
         )
 
 
@@ -112,12 +116,15 @@ class PipelineExecutor:
                 return 1
 
         # Determine starting point
+        partial_outputs: list[StageItem] = []
         if resume_from:
             # Sync any pending MCP writes from the checkpoint
             if resume_from.pending_mcp_syncs:
                 self.orchestrator._sync_pending_mcp_writes(  # noqa: SLF001
                     resume_from.pending_mcp_syncs
                 )
+                if any(entry.get("task_id_map") for entry in resume_from.pending_mcp_syncs):
+                    self._remap_published_tasks(resume_from)
 
             is_partial = resume_from.completed_stage.endswith("_partial")
             completed = resume_from.completed_stage.removesuffix("_partial")
@@ -128,6 +135,7 @@ class PipelineExecutor:
                 start_index = self._stage_names.index(completed) + (0 if is_partial else 1)
 
             current_items = self._deserialize_items(resume_from.items)
+            partial_outputs = self._deserialize_items(resume_from.partial_outputs)
 
             # For partial resume, filter out already-completed items
             if is_partial and resume_from.completed_item_ids:
@@ -183,6 +191,7 @@ class PipelineExecutor:
                     completed_item_ids=consumed_input_ids,
                     pending_mcp_syncs=result.pending_mcp_syncs,
                     pipeline_stages=self._stage_names,
+                    partial_outputs=self._serialize_items([*partial_outputs, *result.outputs]),
                 )
                 self._save_checkpoint(checkpoint)
                 if n_completed > 0:
@@ -199,6 +208,9 @@ class PipelineExecutor:
                 return 1
 
             # Apply selection strategy for outputs of this stage
+            if partial_outputs:
+                result.outputs = [*partial_outputs, *result.outputs]
+                partial_outputs = []
             selection = self.pipeline.selections.get(stage.name)
             current_items = selection.apply(result.outputs, result) if selection else result.outputs
 
@@ -209,6 +221,23 @@ class PipelineExecutor:
             ).get("no_opportunities")
             if gate and gate.enabled and self.enforce_gates and not empty_analysis:
                 return self._halt_at_gate(gate, stage.name, i, result, current_items)
+
+            if (
+                stage.name == "plan"
+                and result.pending_mcp_syncs
+                and i + 1 < len(self.pipeline.stages)
+            ):
+                checkpoint = PipelineCheckpoint(
+                    completed_stage=stage.name,
+                    stage_index=i,
+                    items=self._serialize_items(current_items),
+                    pending_mcp_syncs=result.pending_mcp_syncs,
+                    pipeline_stages=self._stage_names,
+                )
+                self._save_checkpoint(checkpoint)
+                self.orchestrator._sync_pending_mcp_writes(checkpoint.pending_mcp_syncs)  # noqa: SLF001
+                self._remap_published_tasks(checkpoint)
+                current_items = self._deserialize_items(checkpoint.items)
 
         return 0
 
@@ -248,6 +277,25 @@ class PipelineExecutor:
             checkpoint.completed_stage,
             pipeline_checkpoint=checkpoint.to_dict(),
         )
+
+    def _remap_published_tasks(self, checkpoint: PipelineCheckpoint) -> None:
+        """Save provider IDs before entering execution, including on a resumed run."""
+        mappings = {
+            e["staging_file"]: e.get("task_id_map", {}) for e in checkpoint.pending_mcp_syncs
+        }
+        for item in [*checkpoint.items, *checkpoint.partial_outputs]:
+            metadata = item["metadata"]
+            if (
+                metadata.get("staging_file") not in mappings
+                or metadata.get("approved_task_ids") is None
+            ):
+                continue
+            id_map = mappings[metadata["staging_file"]]
+            metadata["approved_task_ids"] = [
+                id_map[task_id] for task_id in metadata["approved_task_ids"]
+            ]
+        checkpoint.pending_mcp_syncs = []
+        self._save_checkpoint(checkpoint)
 
     # -- Serialization -------------------------------------------------------
 

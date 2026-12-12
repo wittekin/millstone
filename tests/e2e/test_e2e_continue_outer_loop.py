@@ -196,6 +196,62 @@ def test_continue_rejected_design_from_checkpoint(temp_repo, stub_cli, manually_
 # ---------------------------------------------------------------------------
 
 
+def test_resume_plan_executes_approved_ids_after_backlog_reorder(temp_repo, stub_cli):
+    work_dir = temp_repo / ".millstone"
+    tasklist = work_dir / "tasklist.md"
+    tasklist.write_text("# Tasklist\n\n- [ ] Unrelated backlog task\n", encoding="utf-8")
+    design = _write_design_file(temp_repo)
+    stub_cli.add(role="author", output="Task added.", side_effect=_write_task)
+    stub_cli.add(role="reviewer", output=_PLAN_REVIEW_APPROVED)
+    first = _make_orchestrator(temp_repo, approve_plans=True)
+    try:
+        pipeline, items = build_pipeline_from_args(
+            SimpleNamespace(plan=str(design), through="execute"),
+            {"approve_plans": True},
+            first,
+        )
+        with stub_cli.patch(first):
+            assert PipelineExecutor(pipeline, first).run(initial_items=items) == 0
+    finally:
+        first.cleanup()
+
+    state = json.loads((work_dir / "state.json").read_text(encoding="utf-8"))
+    checkpoint = state["outer_loop"]["pipeline_checkpoint"]
+    assert checkpoint["completed_stage"] == "plan"
+    assert len(checkpoint["items"][0]["metadata"]["approved_task_ids"]) == 1
+    tasklist.write_text(
+        "# Tasklist\n\n- [ ] Late unrelated ready task\n- [ ] Stub task from plan\n"
+        "- [ ] Unrelated backlog task\n",
+        encoding="utf-8",
+    )
+
+    def implement(repo):
+        (repo / "impl.py").write_text("def stub(): pass\n", encoding="utf-8")
+        current = tasklist.read_text(encoding="utf-8")
+        tasklist.write_text(
+            current.replace("- [ ] Stub task from plan", "- [x] Stub task from plan"),
+            encoding="utf-8",
+        )
+
+    stub_cli.add(role="author", output="Implemented.", side_effect=implement)
+    stub_cli.add(role="sanity", output=_SANITY_OK_JSON)
+    stub_cli.add(role="reviewer", output=_APPROVED_JSON)
+    stub_cli.add(role="builder", output="Implement the approved task")
+    resumed = _make_orchestrator(temp_repo, continue_run=True, max_tasks=3)
+    try:
+        with stub_cli.patch(resumed):
+            assert resumed.run() == 0
+    finally:
+        resumed.cleanup()
+
+    assert "Stub task from plan" in stub_cli.calls[2].prompt
+    final = tasklist.read_text(encoding="utf-8")
+    assert "- [x] Stub task from plan" in final
+    assert "- [ ] Late unrelated ready task" in final
+    assert "- [ ] Unrelated backlog task" in final
+    assert not (work_dir / "state.json").exists()
+
+
 class TestCycleGateCheckpoints:
     """run_cycle() approval gates write state.json with correct outer_loop fields."""
 

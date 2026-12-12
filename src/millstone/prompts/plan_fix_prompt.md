@@ -11,7 +11,6 @@ Feedback:
 
 {{TASKLIST_UPDATE_INSTRUCTIONS}}
 
-Do not append a new copy of the tasks.
-Edit the existing task blocks to address the feedback.
-Preserve the required task metadata: `Est. LoC`, `Tests`, `Risk`, `Criteria`, and context.
+Edit only the proposed task IDs. Preserve IDs and dependencies for retained tasks. Remove any proposed tasks identified as out of scope. Add a task only when needed to cover an approved criterion.
+Preserve `Est. LoC`, `Tests`, `Risk`, `Criteria`, and context.
 Keep each task single-concern, low-fanout, fully specified at its boundaries, and independently verifiable.

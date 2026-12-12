@@ -9,10 +9,12 @@ Task access:
 Task IDs:
 {{PROPOSED_TASK_IDS}}
 
-Planner summary:
+Proposed task records:
 {{PROPOSED_PLAN}}
 
 Check for:
+- coverage of every current design criterion and proposed verification step across the plan
+- scope limited to the current milestone, with deferred work excluded
 - correct ordering and dependency flow
 - tasks that stay single-concern instead of bundling multiple goals
 - low-fanout task boundaries with minimal cross-cutting touch points
@@ -26,9 +28,11 @@ Return JSON only:
 ```json
 {
   "verdict": "APPROVED" | "NEEDS_REVISION",
-  "feedback": ["Critical: ...", "Major: ...", "Minor: ..."],
+  "feedback": ["Major: <task ID or uncovered criterion and the required edit>"],
+  "out_of_scope_task_ids": [],
   "score": 0
 }
 ```
 
-Use `NEEDS_REVISION` if any critical or major issue exists.
+Use `NEEDS_REVISION` for missing coverage, deferred tasks, or material execution gaps. List the exact IDs of proposed tasks that must be removed because they are out of scope.
+Report the advisory `score` on a 0–10 scale.
