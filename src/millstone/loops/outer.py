@@ -1013,7 +1013,7 @@ class OuterLoopManager:
             opportunities_file = (
                 str(provider.path) if isinstance(provider, FileOpportunityProvider) else None
             )
-            result = {
+            result: dict[str, Any] = {
                 "success": False,
                 "opportunities_file": opportunities_file,
                 "goals_used": goals_used,
