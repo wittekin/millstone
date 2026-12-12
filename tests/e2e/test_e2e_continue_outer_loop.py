@@ -22,8 +22,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from millstone.artifacts.models import Opportunity, OpportunityStatus
 from millstone.loops.pipeline.cli import build_pipeline_from_args
 from millstone.loops.pipeline.executor import PipelineExecutor
+from millstone.loops.pipeline.stage import HandoffKind, StageItem
 from millstone.runtime.orchestrator import Orchestrator
 from tests.e2e.conftest import StubCli
 
@@ -91,11 +93,24 @@ def _mock_opportunity(title: str = "Add caching", opp_id: str = "add-caching") -
 
 
 @pytest.mark.parametrize("manually_edited", [False, True])
-def test_continue_rejected_design_from_checkpoint(temp_repo, stub_cli, manually_edited):
+@pytest.mark.parametrize("linked", [False, True])
+def test_continue_rejected_design_from_checkpoint(temp_repo, stub_cli, manually_edited, linked):
     feedback = "Define failure ordering."
+    objective = "Add caching"
+    evidence = "CACHE-42 requires failures before arrivals."
+    new_evidence = "CACHE-99 allows arrivals before failures."
     work_dir = temp_repo / ".millstone"
     (work_dir / "tasklist.md").write_text("# Tasklist\n", encoding="utf-8")
-    stub_cli.add(role="author", output="Draft written.", side_effect=_write_design_file)
+
+    def write_draft(repo):
+        path = _write_design_file(repo)
+        ref = "add-caching" if linked else ""
+        text = path.read_text(encoding="utf-8")
+        path.write_text(
+            text.replace("\n---", f"- **opportunity_ref**: {ref}\n\n---"), encoding="utf-8"
+        )
+
+    stub_cli.add(role="author", output="Draft written.", side_effect=write_draft)
     stub_cli.add(
         role="reviewer",
         output=json.dumps(
@@ -105,10 +120,17 @@ def test_continue_rejected_design_from_checkpoint(temp_repo, stub_cli, manually_
     first = _make_orchestrator(temp_repo, max_cycles=1)
     try:
         pipeline, items = build_pipeline_from_args(
-            SimpleNamespace(design="Add caching", through="execute"),
+            SimpleNamespace(design=objective, through="execute"),
             {"review_designs": False},
             first,
         )
+        if linked:
+            opportunity = Opportunity(
+                "add-caching", objective, OpportunityStatus.identified, evidence
+            )
+            provider = first._outer_loop_manager.opportunity_provider
+            provider.write_opportunity(opportunity)
+            items = [StageItem(HandoffKind.OPPORTUNITY, opportunity, opportunity.opportunity_id)]
         with stub_cli.patch(first):
             assert PipelineExecutor(pipeline, first).run(initial_items=items) == 1
     finally:
@@ -120,6 +142,12 @@ def test_continue_rejected_design_from_checkpoint(temp_repo, stub_cli, manually_
     revision = checkpoint["items"][0]["metadata"]["design_revision"]
     assert revision["design_id"] == "test-design"
     assert revision["feedback"] == f"Issue: {feedback}"
+    assert all(objective in call.prompt for call in stub_cli.calls)
+    if linked:
+        assert all(evidence in call.prompt for call in stub_cli.calls)
+        opportunities_file = work_dir / "opportunities.md"
+        current = opportunities_file.read_text(encoding="utf-8")
+        opportunities_file.write_text(current.replace(evidence, new_evidence), encoding="utf-8")
 
     design_file = work_dir / "designs" / "test-design.md"
 
@@ -146,6 +174,12 @@ def test_continue_rejected_design_from_checkpoint(temp_repo, stub_cli, manually_
         resumed.cleanup()
 
     first_resumed_call = stub_cli.calls[2]
+    assert objective in first_resumed_call.prompt
+    if linked:
+        assert evidence in first_resumed_call.prompt
+        assert new_evidence not in first_resumed_call.prompt
+    else:
+        assert "Direct objective. Leave opportunity_ref blank." in first_resumed_call.prompt
     if manually_edited:
         assert first_resumed_call.role == "reviewer"
         assert "Failures resolve before arrivals." in first_resumed_call.prompt
@@ -530,7 +564,6 @@ _PLAN_REVIEW_APPROVED = '{"verdict": "APPROVED", "feedback": [], "score": 9}'
 _DESIGN_REVIEW_APPROVED = '{"verdict": "APPROVED", "strengths": [], "issues": [], "questions": []}'
 
 _DESIGN_STUB_ID = "add-caching"
-_DESIGN_STUB_OPP_ID = "add-caching"
 
 
 # ---------------------------------------------------------------------------
@@ -556,18 +589,6 @@ def _make_code_change(repo: Path) -> None:
     tasklist_path.write_text(content)
 
 
-def _write_opportunities_stub(repo: Path) -> None:
-    """Write a minimal opportunities.md so the design integrity check resolves the ref."""
-    opp_file = repo / ".millstone" / "opportunities.md"
-    opp_file.parent.mkdir(parents=True, exist_ok=True)
-    opp_file.write_text(
-        f"- [ ] **Add caching**\n"
-        f"  - Opportunity ID: {_DESIGN_STUB_OPP_ID}\n"
-        f"  - Description: Add a caching layer.\n"
-        f"  - ROI Score: 7.0\n"
-    )
-
-
 def _write_design_stub(repo: Path) -> None:
     """Write a minimal design file (simulates what the design agent creates)."""
     designs_dir = repo / ".millstone" / "designs"
@@ -577,7 +598,7 @@ def _write_design_stub(repo: Path) -> None:
         f"- **design_id**: {_DESIGN_STUB_ID}\n"
         f"- **title**: Add caching\n"
         f"- **status**: draft\n"
-        f"- **opportunity_ref**: {_DESIGN_STUB_OPP_ID}\n\n"
+        "- **opportunity_ref**:\n\n"
         "---\n\nDesign content.\n"
     )
 
@@ -722,7 +743,6 @@ class TestContinueAfterCompleteGate:
         orch_for_checkpoint.cleanup()
 
         (temp_repo / ".millstone" / "tasklist.md").write_text("# Tasklist\n\n")
-        _write_opportunities_stub(temp_repo)
 
         stub_cli.add(role="author", output="Design created.", side_effect=_write_design_stub)
         stub_cli.add(role="reviewer", output=_DESIGN_REVIEW_APPROVED)

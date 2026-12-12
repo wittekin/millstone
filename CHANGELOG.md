@@ -6,6 +6,13 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+## [0.6.32] - 2026-12-11
+
+### Changed
+
+- Ask designers to keep related acceptance cases together and develop only the first useful milestone when work can ship separately. Ask reviewers to flag material issues in the current milestone.
+- Carry the selected opportunity and its evidence through design, review, revision, and resume. Check that a draft retains its design ID and links to the selected opportunity. Direct objectives leave the opportunity reference blank.
+
 ## [0.6.31] - 2026-12-11
 
 ### Changed

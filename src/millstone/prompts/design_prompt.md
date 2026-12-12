@@ -1,14 +1,19 @@
-Create a concrete design for this opportunity:
+Write an implementation design. Read relevant project instructions, code, and tests. Verify the source evidence against the checkout and record material discrepancies.
 
-{{OPPORTUNITY}}
+## Objective and source evidence
 
-Read the relevant repo material first. Evaluate at least two viable approaches, choose one, and explain the tradeoff.
+{{OBJECTIVE_CONTEXT}}
+
+## Decide what to design
+
+- Keep acceptance cases for one contract together, including compatibility edge cases.
+- Look for milestones with independent value and verification. Separate rollout decisions or dependencies can signal distinct milestones.
+- For distinct milestones, design the first useful one. List later milestones in order in one or two sentences each. Include future constraints only when they affect a current decision. Flag any unresolved decision that determines where to start.
+- Explain the scope decision. The planner should derive tasks only from current criteria, verification, and file changes.
 
 {{DESIGN_WRITE_INSTRUCTIONS}}
 
-Do not change `design_id`.
-Leave `opportunity_ref` blank if the objective has no opportunity ID.
-Use this structure:
+Use one stable kebab-case slug for `design_id` and the filename. Keep existing IDs. Copy `opportunity_ref` exactly. Leave it blank for a direct objective.
 
 ```markdown
 # <Title>
@@ -22,27 +27,19 @@ Use this structure:
 ---
 
 ## Problem Statement
-<why this matters>
+<Observed behavior and supporting source, file, or test references.>
+
+## Scope
+<Scope decision, preserved behavior, and deferred work.>
 
 ## Success Criteria
-- [ ] <measurable criterion>
+- [ ] <Observable outcome with examples where useful.>
 
 ## Approach
-<chosen solution, affected files/artifacts, key details>
+<Solution and affected files or artifacts.>
 
-## Alternatives Considered
-### <Alternative>
-- Pros: ...
-- Cons: ...
-- Why not chosen: ...
-
-## Risks and Mitigations
-| Risk | Likelihood | Impact | Mitigation |
-|------|------------|--------|------------|
-| ... | Low/Med/High | Low/Med/High | ... |
-
-## Affected Files
-- `path` - <change>
+## Verification Plan
+<Repo-native check and expected result for each criterion. Distinguish proposed checks from completed ones.>
 ```
 
-Be specific enough that the next agent can execute without guessing.
+Include alternatives, risks, mitigations, or rollout details where they affect this scope. Write only the design artifact.

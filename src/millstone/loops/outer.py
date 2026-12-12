@@ -59,7 +59,7 @@ with contextlib.suppress(Exception):
 
 if TYPE_CHECKING:
     # Avoid circular import - only used for type hints
-    from millstone.artifacts.models import Opportunity
+    from millstone.artifacts.models import Design, Opportunity
 
 # For C2+ remote provider writes, construct intents like:
 # EffectIntent(
@@ -1081,6 +1081,7 @@ class OuterLoopManager:
         log_callback: Callable[..., None] | None = None,
         *,
         revision: dict[str, str] | None = None,
+        selected_opportunity: Opportunity | None = None,
     ) -> dict:
         """Run design agent to create an implementation spec for an opportunity.
 
@@ -1091,6 +1092,7 @@ class OuterLoopManager:
         Args:
             opportunity: Description of the opportunity to design a solution for.
             opportunity_id: Optional canonical opportunity ID for opportunity_ref.
+            selected_opportunity: Snapshot of the selected opportunity, when available.
             load_prompt_callback: Callback to load prompt templates.
             run_agent_callback: Callback to invoke the LLM agent.
             reviewer_callback: Optional callback to invoke a reviewer agent. Accepted
@@ -1112,6 +1114,22 @@ class OuterLoopManager:
             raise ValueError("run_agent_callback is required")
         self._inject_agent_callbacks(run_agent_callback)
 
+        context = [f"Objective: {opportunity}"]
+        if opportunity_id:
+            context.append(f"Opportunity ID: {opportunity_id}")
+            if selected_opportunity is None:
+                selected_opportunity = self.opportunity_provider.get_opportunity(opportunity_id)
+            if selected_opportunity and selected_opportunity.opportunity_id == opportunity_id:
+                if selected_opportunity.description:
+                    context.append(f"Description: {selected_opportunity.description}")
+                if selected_opportunity.source_ref:
+                    context.append(f"Source reference: {selected_opportunity.source_ref}")
+                if selected_opportunity.raw:
+                    context.append(f"Recorded opportunity:\n{selected_opportunity.raw.strip()}")
+        else:
+            context.append("Direct objective. Leave opportunity_ref blank.")
+        objective_context = "\n\n".join(context)
+
         # Deferred MCP writes: when the design provider is MCP-backed and the
         # approval gate is active, redirect the agent to write to a local staging
         # directory instead of MCP.  Uses the staging() context manager for
@@ -1131,7 +1149,7 @@ class OuterLoopManager:
             _staging_stack.enter_context(self.design_provider.staging(staging_path))
 
         try:
-            return self._run_design_impl(
+            result = self._run_design_impl(
                 opportunity=opportunity,
                 opportunity_id=opportunity_id,
                 load_prompt_callback=load_prompt_callback,
@@ -1141,7 +1159,11 @@ class OuterLoopManager:
                 revision=revision,
                 staging_active=staging_active,
                 staging_path=staging_path,
+                objective_context=objective_context,
             )
+            if result["success"]:
+                result["objective_context"] = objective_context
+            return result
         finally:
             _staging_stack.close()
 
@@ -1153,20 +1175,26 @@ class OuterLoopManager:
         run_agent_callback: Callable[..., str],
         reviewer_callback: Callable[..., str] | None,
         log_callback: Callable[..., None] | None,
+        objective_context: str,
         revision: dict[str, str] | None = None,
         staging_active: bool = False,
         staging_path: Path | None = None,
     ) -> dict:
         """Core design implementation, factored out for staging wrapper."""
-        # Load the design prompt and substitute opportunity
-        design_prompt = load_prompt_callback("design_prompt.md")
-        design_prompt = design_prompt.replace("{{OPPORTUNITY}}", opportunity)
-        design_prompt = design_prompt.replace("{{OPPORTUNITY_ID}}", opportunity_id or "")
-
-        # Apply provider placeholders (static substitutions must precede this call).
         # In staging mode, the MCP provider returns file-based write instructions.
         design_placeholders = self.design_provider.get_prompt_placeholders()
-        design_prompt = apply_provider_placeholders(design_prompt, design_placeholders)
+        objective_placeholders = {
+            "OPPORTUNITY": opportunity,  # Legacy custom templates.
+            "OPPORTUNITY_ID": opportunity_id or "",
+            "OBJECTIVE_CONTEXT": objective_context,
+        }
+
+        def load_design_prompt(name: str, **fields: str) -> str:
+            template = apply_provider_placeholders(load_prompt_callback(name), design_placeholders)
+            values = {**objective_placeholders, **fields}
+            return re.sub(r"\{\{([A-Z_]+)\}\}", lambda m: values.get(m[1], m[0]), template)
+
+        design_prompt = load_design_prompt("design_prompt.md")
 
         if isinstance(self.design_provider, FileDesignProvider):
             self.design_provider.path.mkdir(parents=True, exist_ok=True)
@@ -1183,21 +1211,40 @@ class OuterLoopManager:
         existing_designs_before = _detect_provider.list_designs()
         existing_design_ids = {d.design_id for d in existing_designs_before}
         existing_design_bodies = {d.design_id: d.body for d in existing_designs_before}
+        checker = ReferenceIntegrityChecker(opportunity_provider=self.opportunity_provider)
+
+        def verify_reference(design: Design, *, draft_id: str | None = None) -> None:
+            if draft_id is not None and design.design_id != draft_id:
+                raise ReferenceIntegrityError(
+                    [f"Restore design_id to {draft_id!r} in the existing draft."]
+                )
+            checker.check_design(
+                design,
+                require_opportunity=bool(opportunity_id),
+                expected_opportunity_id=opportunity_id or "",
+            )
 
         if reviewer_callback is not None:
             # Wrap design generation in ArtifactReviewLoop with explicit reviewer role.
             draft_id = revision.get("design_id") if revision else None
-            if draft_id not in existing_design_bodies:
-                draft_id = None
+            saved_draft = _detect_provider.get_design(draft_id) if draft_id else None
+            if draft_id and saved_draft is None:
+                return {
+                    "success": False,
+                    "design_file": None,
+                    "design_id": draft_id,
+                    "error": f"Saved draft {draft_id!r} is missing",
+                }
             detected_design_id = draft_id
             reviewed_fingerprint = None
+            integrity_error = None
 
             def design_ref(design_id: str) -> str:
                 if isinstance(_detect_provider, FileDesignProvider):
                     return str(_detect_provider.path / f"{design_id}.md")
                 return design_id
 
-            def _find_new_or_revised_design() -> object:
+            def _find_new_or_revised_design() -> Design | None:
                 current = _detect_provider.list_designs()
                 new = [d for d in current if d.design_id not in existing_design_ids]
                 if not new and opportunity_id:
@@ -1224,15 +1271,13 @@ class OuterLoopManager:
                         d = _detect_provider.get_design(detected_design_id)
                         if d:
                             design_content = d.body
-                    fix_prompt = load_prompt_callback("design_fix_prompt.md")
-                    fix_prompt = fix_prompt.replace("{{OPPORTUNITY}}", opportunity)
-                    fix_prompt = fix_prompt.replace(
-                        "{{DESIGN_REF}}",
-                        design_ref(detected_design_id) if detected_design_id else "",
+                    fix_prompt = load_design_prompt(
+                        "design_fix_prompt.md",
+                        DESIGN_REF=design_ref(detected_design_id) if detected_design_id else "",
+                        DESIGN_ID=detected_design_id or "",
+                        DESIGN_CONTENT=design_content,
+                        FEEDBACK=feedback,
                     )
-                    fix_prompt = fix_prompt.replace("{{DESIGN_CONTENT}}", design_content)
-                    fix_prompt = fix_prompt.replace("{{FEEDBACK}}", feedback)
-                    fix_prompt = apply_provider_placeholders(fix_prompt, design_placeholders)
                     run_agent_callback(fix_prompt)
                 # Detect design only on first pass; fix passes reuse the cached ID.
                 if detected_design_id is None:
@@ -1242,24 +1287,33 @@ class OuterLoopManager:
                 return design_ref(detected_design_id) if detected_design_id else None
 
             def review_design_for_loop(design_path_or_id):
-                nonlocal reviewed_fingerprint
-                if design_path_or_id is None:
-                    return {
-                        "approved": False,
-                        "verdict": "NEEDS_REVISION",
-                        "feedback": "No design was created or detected",
-                    }
+                nonlocal reviewed_fingerprint, integrity_error
                 draft = (
                     _detect_provider.get_design(detected_design_id) if detected_design_id else None
                 )
-                reviewed_fingerprint = (
-                    sha256(draft.body.encode("utf-8")).hexdigest() if draft else None
-                )
+                integrity_error = None
+                if draft is None:
+                    reviewed_fingerprint = None
+                    return {
+                        "approved": False,
+                        "verdict": "NEEDS_REVISION",
+                        "feedback": f"Restore the draft at {design_path_or_id}."
+                        if detected_design_id
+                        else "No design was created or detected",
+                    }
+                reviewed_fingerprint = sha256(draft.body.encode("utf-8")).hexdigest()
+                try:
+                    verify_reference(draft, draft_id=detected_design_id)
+                except ReferenceIntegrityError as exc:
+                    integrity_error = str(exc)
+                    return {"approved": False, "verdict": "NEEDS_REVISION", "feedback": str(exc)}
                 review_result = self.review_design(
                     design_path=design_path_or_id,
                     load_prompt_callback=load_prompt_callback,
                     run_agent_callback=reviewer_callback,
                     parse_design_review_callback=parse_design_review,
+                    objective_context=objective_context,
+                    mark_reviewed=False,
                 )
                 # Ensure a 'feedback' key exists for the loop's feedback extraction.
                 if "feedback" not in review_result:
@@ -1281,10 +1335,8 @@ class OuterLoopManager:
             )
             initial_artifact = None
             initial_feedback = None
-            if revision and draft_id:
-                current_fingerprint = sha256(
-                    existing_design_bodies[draft_id].encode("utf-8")
-                ).hexdigest()
+            if revision and draft_id and saved_draft:
+                current_fingerprint = sha256(saved_draft.body.encode("utf-8")).hexdigest()
                 if current_fingerprint == revision.get("body_sha256") and revision.get("feedback"):
                     initial_feedback = revision["feedback"]
                 else:
@@ -1298,12 +1350,8 @@ class OuterLoopManager:
             if loop_result.success and detected_design_id:
                 new_design = _detect_provider.get_design(detected_design_id)
                 if new_design:
-                    checker = ReferenceIntegrityChecker(
-                        opportunity_provider=self.opportunity_provider,
-                        design_provider=_detect_provider,
-                    )
                     try:
-                        checker.check_design(new_design, require_opportunity=bool(opportunity_id))
+                        verify_reference(new_design, draft_id=detected_design_id)
                     except ReferenceIntegrityError as exc:
                         if log_callback:
                             log_callback(
@@ -1324,6 +1372,7 @@ class OuterLoopManager:
                             "integrity_error": str(exc),
                         }
 
+                    self._mark_design_reviewed(_detect_provider, detected_design_id)
                     design_file = (
                         str(_detect_provider.path / f"{new_design.design_id}.md")
                         if isinstance(_detect_provider, FileDesignProvider)
@@ -1369,6 +1418,8 @@ class OuterLoopManager:
                 "design_id": detected_design_id,
                 "error": error_msg,
             }
+            if integrity_error:
+                failed["integrity_error"] = integrity_error
             if detected_design_id and reviewed_fingerprint and loop_result.feedback:
                 failed["design_revision"] = {
                     "design_id": detected_design_id,
@@ -1404,12 +1455,8 @@ class OuterLoopManager:
 
         if new_designs:
             new_design = new_designs[0]
-            checker = ReferenceIntegrityChecker(
-                opportunity_provider=self.opportunity_provider,
-                design_provider=_detect_provider,
-            )
             try:
-                checker.check_design(new_design, require_opportunity=bool(opportunity_id))
+                verify_reference(new_design)
             except ReferenceIntegrityError as exc:
                 if log_callback:
                     log_callback(
@@ -1480,6 +1527,13 @@ class OuterLoopManager:
 
         return result
 
+    @staticmethod
+    def _mark_design_reviewed(provider: DesignProvider, design_id: str) -> None:
+        try:
+            provider.update_design_status(design_id, DesignStatus.reviewed)
+        except Exception as exc:
+            progress(f"Warning: Failed to update design status to reviewed for {design_id}: {exc}")
+
     def review_design(
         self,
         design_path: str,
@@ -1488,6 +1542,9 @@ class OuterLoopManager:
         is_empty_response_callback: Callable[[str, str], bool] | None = None,
         parse_design_review_callback: Callable[[str], DesignReviewResult | None] | None = None,
         log_callback: Callable[..., None] | None = None,
+        *,
+        objective_context: str | None = None,
+        mark_reviewed: bool = True,
     ) -> dict:
         """Review a design document for quality and completeness.
 
@@ -1551,8 +1608,16 @@ class OuterLoopManager:
             design_content = read_project_text(design_file)
 
         # Load and substitute the review prompt
-        review_prompt = load_prompt_callback("review_design_prompt.md")
-        review_prompt = review_prompt.replace("{{DESIGN_CONTENT}}", design_content)
+        context = (
+            objective_context
+            or "Original objective unavailable. Review the recorded scope in the design."
+        )
+        review_fields = {"OBJECTIVE_CONTEXT": context, "DESIGN_CONTENT": design_content}
+        review_prompt = re.sub(
+            r"\{\{([A-Z_]+)\}\}",
+            lambda m: review_fields.get(m[1], m[0]),
+            load_prompt_callback("review_design_prompt.md"),
+        )
 
         output = run_agent_callback(review_prompt)
 
@@ -1649,14 +1714,8 @@ class OuterLoopManager:
                     parsed=False,
                 )
 
-        if result["approved"]:
-            design_id = design_file.stem
-            try:
-                self.design_provider.update_design_status(design_id, DesignStatus.reviewed)
-            except Exception as e:
-                progress(
-                    f"Warning: Failed to update design status to reviewed for {design_id}: {e}"
-                )
+        if result["approved"] and mark_reviewed:
+            self._mark_design_reviewed(self.design_provider, design_file.stem)
 
         # Print summary
         print()

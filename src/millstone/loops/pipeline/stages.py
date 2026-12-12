@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from millstone.artifacts.models import Opportunity
 from millstone.loops.pipeline.stage import HandoffKind, StageItem, StageResult
 
 if TYPE_CHECKING:
@@ -110,6 +111,8 @@ class DesignStage:
             kwargs: dict = {"opportunity": title}
             if opp_id:
                 kwargs["opportunity_id"] = opp_id
+            if isinstance(opp, Opportunity):
+                kwargs["selected_opportunity"] = opp
             revision = item.metadata.get("design_revision")
             if revision:
                 kwargs["revision"] = revision
@@ -175,7 +178,13 @@ class ReviewDesignStage:
     def execute(self, inputs: list[StageItem]) -> StageResult:
         outputs: list[StageItem] = []
         for item in inputs:
-            result = self._orch.review_design(str(item.artifact_id))
+            objective_context = item.metadata.get("design_result", {}).get("objective_context")
+            if objective_context:
+                result = self._orch.review_design(
+                    str(item.artifact_id), objective_context=objective_context
+                )
+            else:
+                result = self._orch.review_design(str(item.artifact_id))
             if not result.get("approved"):
                 return StageResult(
                     success=False,

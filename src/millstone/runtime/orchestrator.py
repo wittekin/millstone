@@ -42,7 +42,7 @@ from millstone.artifacts.evidence_store import (
     make_eval_evidence,
     make_review_evidence,
 )
-from millstone.artifacts.models import TasklistItem, TaskStatus
+from millstone.artifacts.models import Opportunity, TasklistItem, TaskStatus
 from millstone.artifacts.tasklist import TasklistManager
 from millstone.config import (
     CONFIG_FILE_NAME,
@@ -3117,6 +3117,7 @@ class Orchestrator:
         opportunity_id: str | None = None,
         *,
         revision: dict[str, str] | None = None,
+        selected_opportunity: Opportunity | None = None,
     ) -> dict:
         # Delegates to OuterLoopManager
         self._capability_gate.assert_permitted(CapabilityTier.C1_LOCAL_WRITE)
@@ -3124,6 +3125,7 @@ class Orchestrator:
             opportunity=opportunity,
             opportunity_id=opportunity_id,
             revision=revision,
+            selected_opportunity=selected_opportunity,
             load_prompt_callback=self.load_prompt,
             run_agent_callback=lambda p, schema_work_dir=None, **k: self.run_agent(
                 p, role="author", **k
@@ -3134,7 +3136,7 @@ class Orchestrator:
             log_callback=self.log,
         )
 
-    def review_design(self, design_path: str) -> dict:
+    def review_design(self, design_path: str, *, objective_context: str | None = None) -> dict:
         result = self._outer_loop_manager.review_design(
             design_path=design_path,
             load_prompt_callback=self.load_prompt,
@@ -3142,6 +3144,7 @@ class Orchestrator:
             is_empty_response_callback=is_empty_response,
             parse_design_review_callback=parse_design_review,
             log_callback=self.log,
+            objective_context=objective_context,
         )
         verdict = result.get("verdict", "unknown")
         record = make_design_review_evidence(

@@ -1,9 +1,12 @@
 Revise this design in place.
 
-Opportunity:
-{{OPPORTUNITY}}
+## Objective and source evidence
+
+{{OBJECTIVE_CONTEXT}}
 
 Design reference: {{DESIGN_REF}}
+Design ID: {{DESIGN_ID}}
+Required opportunity reference (blank for a direct objective): {{OPPORTUNITY_ID}}
 
 Current design:
 {{DESIGN_CONTENT}}
@@ -13,6 +16,5 @@ Feedback:
 
 {{DESIGN_WRITE_INSTRUCTIONS}}
 
-Keep the existing file and `design_id`.
-Preserve the document structure unless the feedback requires a targeted change.
-Address every feedback item or note directly in the design why it cannot be resolved.
+Keep the file, `design_id`, and required `opportunity_ref`. Create a draft if none exists.
+Make targeted edits. Preserve unaffected requirements and checks. Resolve scope feedback in the scope decision. Keep deferred milestones brief and record questions that affect current work.
