@@ -35,6 +35,8 @@ class AnalyzeStage:
         result = self._orch.run_analyze(issues_file=self._issues_file)
         if not result.get("success"):
             return StageResult(success=False, error="Analysis failed")
+        if result.get("no_opportunities"):
+            return StageResult(success=True, checkpoint_data={"analyze_result": result})
 
         opportunities = self._load_opportunities(result)
         items = [

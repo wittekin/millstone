@@ -80,7 +80,7 @@ Builder → Mechanical checks → Implementation sanity (advisory) → Reviewer 
 Analyze → Design → Plan → [Inner Loop]
 ```
 
-1. **Analyze** (`run_analyze()`): Agent scans codebase for opportunities (default file backend writes `.millstone/opportunities.md`; provider backends may store elsewhere)
+1. **Analyze** (`run_analyze()`): Agent verifies repository leads against the current checkout and writes supported opportunities through the active provider. An explicit `NO_OPPORTUNITIES` result finishes the run without selecting an earlier opportunity. Cycle selection uses priority first and ROI within a tier.
 2. **Design** (`run_design()`): Agent creates implementation spec → `.millstone/designs/<slug>.md`
 3. **Plan** (`run_plan()`): Agent breaks design into atomic tasks → appends to tasklist
 4. **Eval** (`run_eval()`): Run tests, capture results → `.millstone/evals/<timestamp>.json`

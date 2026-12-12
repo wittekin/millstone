@@ -867,35 +867,24 @@ class MCPOpportunityProvider(OpportunityProviderBase):
             f"{project_clause}. "
             f"Output ONLY a JSON array, no other text. "
             f'Each item: {{"id": "...", "title": "...", "status": "identified|adopted|rejected", '
-            f'"description": "..."}}'
+            '"description": "...", "priority": null, "roi_score": null}. '
+            "Return the recorded priority as high, medium, or low and ROI as a number. "
+            "Use null for absent values."
         )
         response = cb(prompt)
         try:
             items = json.loads(_strip_json_fences(response))
         except json.JSONDecodeError:
             return []
-        results = []
-        for item in items:
-            try:
-                status = OpportunityStatus(item.get("status", "identified"))
-            except ValueError:
-                status = OpportunityStatus.identified
-            results.append(
-                Opportunity(
-                    opportunity_id=item["id"],
-                    title=item.get("title", ""),
-                    status=status,
-                    description=item.get("description", ""),
-                )
-            )
-        return results
+        return [self._to_opportunity(item, item["id"]) for item in items]
 
     def get_opportunity(self, opportunity_id: str) -> Opportunity | None:
         """Fetch a specific opportunity by ID via agent callback."""
         cb = self._require_callback()
         prompt = (
             f"Use the {self._mcp_server} MCP to get the opportunity with ID '{opportunity_id}'. "
-            f"Output ONLY a JSON object with fields: id, title, status, description."
+            "Output ONLY a JSON object with fields: id, title, status, description, priority, "
+            "roi_score. Use the recorded priority and ROI, or null when absent."
         )
         response = cb(prompt)
         try:
@@ -904,15 +893,26 @@ class MCPOpportunityProvider(OpportunityProviderBase):
             return None
         if not item:
             return None
+        return self._to_opportunity(item, opportunity_id)
+
+    @staticmethod
+    def _to_opportunity(item: dict, opportunity_id: str) -> Opportunity:
         try:
             status = OpportunityStatus(item.get("status", "identified"))
         except ValueError:
             status = OpportunityStatus.identified
+        try:
+            roi_score = float(item["roi_score"])
+        except (KeyError, TypeError, ValueError):
+            roi_score = None
+        priority = item.get("priority")
         return Opportunity(
             opportunity_id=item.get("id", opportunity_id),
             title=item.get("title", ""),
             status=status,
             description=item.get("description", ""),
+            priority=priority if isinstance(priority, str) else None,
+            roi_score=roi_score,
         )
 
     # ------------------------------------------------------------------

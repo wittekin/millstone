@@ -203,7 +203,10 @@ class PipelineExecutor:
 
             # Check for approval gate after this stage
             gate = self.pipeline.gates.get(stage.name)
-            if gate and gate.enabled and self.enforce_gates:
+            empty_analysis = stage.name == "analyze" and result.checkpoint_data.get(
+                "analyze_result", {}
+            ).get("no_opportunities")
+            if gate and gate.enabled and self.enforce_gates and not empty_analysis:
                 return self._halt_at_gate(gate, stage.name, i, result, current_items)
 
         return 0

@@ -431,12 +431,24 @@ class BeadsOpportunityProvider(OpportunityProviderBase):
         raw_status = str(d.get("status") or "open").lower().strip()
         status = _BD_TO_OPP_STATUS.get(raw_status, OpportunityStatus.identified)
         description = str(d.get("description") or d.get("body") or "").strip() or "(no description)"
+        body, _, roi_text = description.rpartition("\nROI Score: ")
+        try:
+            roi_score = float(roi_text)
+        except ValueError:
+            roi_score = None
+        else:
+            description = body.rstrip()
+        priority = {"0": "high", "1": "high", "2": "medium", "3": "low", "4": "low"}.get(
+            str(d.get("priority")).lower().removeprefix("p")
+        )
         return Opportunity(
             opportunity_id=str(d["id"]),
             title=str(d.get("title") or d.get("summary") or ""),
             status=status,
             description=description,
             raw=description,
+            priority=priority,
+            roi_score=roi_score,
         )
 
     # -- write -------------------------------------------------------------
@@ -447,10 +459,16 @@ class BeadsOpportunityProvider(OpportunityProviderBase):
         args = ["create", opportunity.title, "-t", "task"]
         if self._label:
             args.extend(["-l", self._label])
-        if opportunity.description:
-            args.extend(["-d", opportunity.description])
+        description = opportunity.description
+        if opportunity.roi_score is not None:
+            description = f"{description}\n\nROI Score: {opportunity.roi_score}"
+        if description:
+            args.extend(["-d", description])
         if opportunity.priority:
-            args.extend(["-p", str(opportunity.priority)])
+            priority = str(opportunity.priority)
+            args.extend(
+                ["-p", {"high": "1", "medium": "2", "low": "3"}.get(priority.lower(), priority)]
+            )
         payload = self._cli.run_json(args)
         items = _coerce_items(payload)
         if not items or "id" not in items[0]:
@@ -484,7 +502,9 @@ class BeadsOpportunityProvider(OpportunityProviderBase):
             ),
             "OPPORTUNITY_WRITE_INSTRUCTIONS": (
                 f'Create opportunities with `bd create "<title>" -t task{label_clause} '
-                '-d "<description>" -p <priority>`.'
+                '-d "<description>" -p <priority>`. Use native priorities 1 for high, '
+                "2 for medium, and 3 for low. Include the ROI as the final line of the "
+                "description in the form `ROI Score: <number>`."
             ),
         }
 

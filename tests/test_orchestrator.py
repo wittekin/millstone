@@ -8311,7 +8311,7 @@ class TestAnalyzeInfrastructure:
                 assert "## Project Goals" in prompt
                 assert "Be awesome" in prompt
                 assert "Stay simple" in prompt
-                assert "Prioritize opportunities that advance these goals" in prompt
+                assert "evidenced improvements that advance a stated goal" in prompt
 
             assert result["goals_used"] is True
         finally:

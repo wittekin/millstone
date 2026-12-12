@@ -429,10 +429,8 @@ class OuterLoopManager:
     def collect_hard_signals(self) -> dict:
         """Collect deterministic signals from automated tools before LLM analysis.
 
-        Runs a structured scan using available tools to gather concrete,
-        reproducible signals that the analysis agent can use. These signals
-        are high-confidence improvement opportunities because they come from
-        deterministic tools rather than LLM interpretation.
+        Records the provenance and availability of automated leads. The analyzer
+        checks their relevance to the current checkout.
 
         Returns:
             Dict with signal categories:
@@ -457,55 +455,78 @@ class OuterLoopManager:
             "slow_tests": [],
             "complexity_hotspots": [],
         }
+        checks = dict.fromkeys(
+            ("Saved tests", "Coverage report", "Git comment scan", "Ruff", "Mypy", "Radon"),
+            "unavailable",
+        )
+        signals["checks"] = checks
+        try:
+            head = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=10,
+                cwd=self.repo_dir,
+            )
+            signals["checkout_head"] = head.stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            signals["checkout_head"] = None
 
         progress("Collecting hard signals...")
 
         # 1. Test failures from last eval
         evals_dir = self.work_dir / "evals"
-        last_eval = None
-        json_files = []
         if evals_dir.exists():
             json_files = sorted(f for f in evals_dir.glob("*.json") if f.name != "summary.json")
+            if json_files:
+                checks["Saved tests"] = "no readable test results"
             # Iterate newest-first, skip corrupt files, use first valid eval
             for eval_file in reversed(json_files):
                 try:
-                    last_eval = json.loads(eval_file.read_text())
-                    signals["test_failures"] = last_eval.get("failed_tests", [])
-                    break
-                except json.JSONDecodeError:
+                    last_eval = json.loads(read_project_text(eval_file))
+                except (OSError, ValueError):
                     progress(f"Warning: skipping corrupt eval file {eval_file.name}")
                     continue
+                if not isinstance(last_eval, dict) or not is_string_list(
+                    last_eval.get("failed_tests")
+                ):
+                    continue
+                signals["test_failures"] = last_eval["failed_tests"]
+                signals["eval_source"] = {
+                    "file": eval_file.name,
+                    "git_head": last_eval.get("git_head"),
+                    "timestamp": last_eval.get("timestamp"),
+                }
+                checks["Saved tests"] = "cached eval; tests were not rerun by this scan"
+                break
 
-                # Extract slow tests if duration info available
-                # Note: pytest --durations output is not in JSON, so we skip this for now
-                # unless we add duration tracking to eval
-
-        # 2. Coverage gaps from last eval (files with <80% coverage)
-        if evals_dir.exists() and json_files and last_eval:
-            # coverage.json from pytest-cov has file-level data
-            coverage_json_path = self.repo_dir / "coverage.json"
-            if coverage_json_path.exists():
-                try:
-                    cov_data = json.loads(coverage_json_path.read_text())
-                    files_data = cov_data.get("files", {})
-                    for filepath, file_info in files_data.items():
-                        summary = file_info.get("summary", {})
-                        covered_lines = summary.get("covered_lines", 0)
-                        num_statements = summary.get("num_statements", 0)
-                        if num_statements > 0:
-                            coverage_pct = covered_lines / num_statements
-                            if coverage_pct < 0.80:
-                                signals["coverage_gaps"].append(
-                                    {
-                                        "file": filepath,
-                                        "coverage": round(coverage_pct * 100, 1),
-                                        "missing_lines": summary.get("missing_lines", 0),
-                                    }
-                                )
-                except (json.JSONDecodeError, KeyError):
-                    pass
+        # Coverage artifacts can be from a different run than the saved eval.
+        coverage_path = self.repo_dir / "coverage.json"
+        if coverage_path.is_file():
+            checks["Coverage report"] = "unreadable"
+            try:
+                files_data = json.loads(read_project_text(coverage_path))["files"]
+                gaps = []
+                for filepath, file_info in files_data.items():
+                    summary = file_info["summary"]
+                    covered = summary.get("covered_lines", 0)
+                    statements = summary.get("num_statements", 0)
+                    if statements > 0 and covered / statements < 0.8:
+                        gaps.append(
+                            {
+                                "file": filepath,
+                                "coverage": round(covered / statements * 100, 1),
+                                "missing_lines": summary.get("missing_lines", 0),
+                            }
+                        )
+                signals["coverage_gaps"] = gaps
+                checks["Coverage report"] = "cached coverage.json; source revision unknown"
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                pass
 
         # 3. TODO/FIXME/HACK comments
+        checks["Git comment scan"] = "failed"
         try:
             result = subprocess.run(
                 [
@@ -537,11 +558,14 @@ class OuterLoopManager:
                                 "text": parts[2].strip()[:100],  # Truncate long comments
                             }
                         )
-        except (subprocess.TimeoutExpired, Exception):
+            if result.returncode in (0, 1):
+                checks["Git comment scan"] = "scanned current checkout"
+        except (OSError, subprocess.TimeoutExpired):
             pass
 
         # 4. Lint errors from ruff
         if shutil.which("ruff"):
+            checks["Ruff"] = "failed or unreadable"
             try:
                 result = subprocess.run(
                     ["ruff", "check", ".", "--output-format=json"],
@@ -552,6 +576,8 @@ class OuterLoopManager:
                 )
                 try:
                     issues = json.loads(result.stdout)
+                    if result.returncode in (0, 1) and isinstance(issues, list):
+                        checks["Ruff"] = "scanned current checkout"
                     for issue in issues[:30]:  # Limit to 30
                         signals["lint_errors"].append(
                             {
@@ -563,11 +589,12 @@ class OuterLoopManager:
                         )
                 except json.JSONDecodeError:
                     pass
-            except (subprocess.TimeoutExpired, Exception):
+            except (OSError, subprocess.TimeoutExpired, TypeError, AttributeError):
                 pass
 
         # 5. Typing errors from mypy
         if shutil.which("mypy"):
+            checks["Mypy"] = "failed or unreadable"
             try:
                 result = subprocess.run(
                     ["mypy", ".", "--no-error-summary"],
@@ -587,11 +614,14 @@ class OuterLoopManager:
                                 "message": match.group(3)[:100],
                             }
                         )
-            except (subprocess.TimeoutExpired, Exception):
+                if result.returncode == 0 or (result.returncode == 1 and signals["typing_errors"]):
+                    checks["Mypy"] = "scanned current checkout"
+            except (OSError, subprocess.TimeoutExpired):
                 pass
 
         # 6. Complexity hotspots from radon
         if shutil.which("radon"):
+            checks["Radon"] = "failed or unreadable"
             try:
                 result = subprocess.run(
                     ["radon", "cc", "-s", "-j", "."],
@@ -602,6 +632,8 @@ class OuterLoopManager:
                 )
                 try:
                     data = json.loads(result.stdout)
+                    if result.returncode == 0 and isinstance(data, dict):
+                        checks["Radon"] = "scanned current checkout"
                     for filepath, file_results in data.items():
                         for item in file_results:
                             complexity = item.get("complexity", 0)
@@ -617,7 +649,7 @@ class OuterLoopManager:
                                 )
                 except json.JSONDecodeError:
                     pass
-            except (subprocess.TimeoutExpired, Exception):
+            except (OSError, subprocess.TimeoutExpired, TypeError, AttributeError):
                 pass
 
         # Count total signals
@@ -655,6 +687,25 @@ class OuterLoopManager:
             Markdown-formatted string summarizing the signals.
         """
         sections = []
+        head = signals.get("checkout_head")
+        sections.append(f"Checkout HEAD: `{head}`." if head else "Checkout HEAD is unknown.")
+        if checks := signals.get("checks"):
+            sections.append(
+                "Check availability\n"
+                + "\n".join(f"- {name}: {state}" for name, state in checks.items())
+            )
+        if source := signals.get("eval_source"):
+            eval_head = source.get("git_head")
+            if eval_head and head and eval_head != head:
+                revision_status = "stale; source commit differs from checkout HEAD"
+            elif eval_head and head:
+                revision_status = "same commit; results are still from a previous run"
+            else:
+                revision_status = "source revision comparison unavailable"
+            sections.append(
+                f"Saved eval `{source['file']}`, recorded {source.get('timestamp') or 'at an unknown time'}, "
+                f"HEAD `{eval_head or 'unknown'}` ({revision_status})."
+            )
 
         # Test failures
         if signals.get("test_failures"):
@@ -715,12 +766,10 @@ class OuterLoopManager:
                 lines.append(f"- ... and {len(signals['complexity_hotspots']) - 10} more")
             sections.append("\n".join(lines))
 
-        if not sections:
-            return "*No hard signals detected. All automated checks passed.*"
-
         total = signals.get("total_signals", 0)
-        header = f"**{total} issues detected by automated tools:**\n"
-        return header + "\n\n".join(sections)
+        if not total:
+            sections.append("No hard signals detected from the available sources.")
+        return "\n\n".join(sections)
 
     # =========================================================================
     # Analysis helpers
@@ -742,7 +791,12 @@ class OuterLoopManager:
             return "(no opportunities)"
         lines = []
         for opp in opps:
-            lines.append(f"- [ ] **{opp.title}** (ID: {opp.opportunity_id})")
+            status = opp.status.value
+            lines.append(f"- **{opp.title}** (ID: {opp.opportunity_id}, status: {status})")
+            if opp.priority:
+                lines.append(f"  - Priority: {opp.priority}")
+            if opp.roi_score is not None:
+                lines.append(f"  - ROI Score: {opp.roi_score}")
             if opp.description:
                 lines.append(f"  {opp.description}")
         return "\n".join(lines)
@@ -791,7 +845,7 @@ class OuterLoopManager:
 
         Before invoking the LLM, collects deterministic "hard signals" from
         automated tools (lint, typing, complexity, etc.) and injects them into
-        the prompt. These high-confidence signals help the agent prioritize
+        the prompt. The source revision helps the agent verify and prioritize
         concrete, actionable improvements.
 
         If a `goals.md` file exists in the repo root, its contents are injected
@@ -805,9 +859,7 @@ class OuterLoopManager:
             issues_file: Optional path to a file containing known issues to consider.
             load_prompt_callback: Callback to load prompt templates.
             run_agent_callback: Callback to invoke the LLM agent.
-            reviewer_callback: Optional callback to invoke a reviewer agent. Accepted
-                for API uniformity but not used; the human-approval gate in run_cycle
-                is the appropriate quality checkpoint for analysis output.
+            reviewer_callback: Optional callback to review the result and request revisions.
             load_rollback_context_callback: Callback to load rollback context.
             log_callback: Optional callback for logging events.
 
@@ -830,80 +882,50 @@ class OuterLoopManager:
             raise ValueError("run_agent_callback is required")
         self._inject_agent_callbacks(run_agent_callback)
 
-        # Load the analyze prompt
-        analyze_prompt = load_prompt_callback("analyze_prompt.md")
+        signals_section = (
+            f"## Hard Signals (automated scan)\n\n{self._format_signals_for_prompt(hard_signals)}"
+        )
 
-        # Inject hard signals into prompt
-        if hard_signals.get("total_signals", 0) > 0:
-            signals_section = f"""## Hard Signals (automated scan)
-
-These issues were detected by automated tools. Consider them high-confidence opportunities.
-
-{self._format_signals_for_prompt(hard_signals)}"""
-            analyze_prompt = analyze_prompt.replace("{{HARD_SIGNALS}}", signals_section)
-        else:
-            signals_section = ""
-            analyze_prompt = analyze_prompt.replace("{{HARD_SIGNALS}}", "")
-
-        # Check for goals.md and inject if present
-        goals_file_path = self.repo_dir / "goals.md"
-        goals_used = False
-        if goals_file_path.exists():
-            goals_content = read_project_text(goals_file_path)
-            goals_section = f"""## Project Goals
-
-The following goals are defined for this project. Prioritize opportunities that advance these goals.
-
-{goals_content}"""
-            analyze_prompt = analyze_prompt.replace("{{PROJECT_GOALS}}", goals_section)
-            goals_used = True
+        goals_path = self.repo_dir / "goals.md"
+        goals_used = goals_path.is_file()
+        goals_section = ""
+        if goals_used:
+            goals_section = f"## Project Goals\n\n{read_project_text(goals_path)}"
             progress("Found goals.md - incorporating project goals into analysis")
-        else:
-            goals_section = ""
-            # Remove the placeholder if no goals file
-            analyze_prompt = analyze_prompt.replace("{{PROJECT_GOALS}}", "")
 
-        # Check for issues file and inject if provided
-        issues_used = False
+        issues_section = ""
         if issues_file:
-            issues_path = Path(issues_file)
-            if not issues_path.is_absolute():
-                issues_path = self.repo_dir / issues_path
-            if issues_path.exists():
-                issues_content = read_project_text(issues_path)
-                issues_section = f"""## Known Issues
-
-The following issues have been reported. Consider these alongside your codebase scan. If a known issue matches something you find during the scan, note "Confirms reported issue" rather than listing it as a separate finding.
-
-{issues_content}"""
-                analyze_prompt = analyze_prompt.replace("{{KNOWN_ISSUES}}", issues_section)
-                issues_used = True
+            issues_path = self.repo_dir / issues_file
+            if issues_path.is_file():
+                issues_section = (
+                    "## Known Issues\n\nThese reports are leads. Verify them and merge "
+                    'duplicates. Label a reproduced report "Confirms reported issue".\n\n'
+                    f"{read_project_text(issues_path)}"
+                )
                 progress(f"Found issues file - incorporating {issues_path.name} into analysis")
             else:
                 progress(f"Warning: Issues file not found: {issues_path}")
-                analyze_prompt = analyze_prompt.replace("{{KNOWN_ISSUES}}", "")
-        else:
-            # Remove the placeholder if no issues file
-            analyze_prompt = analyze_prompt.replace("{{KNOWN_ISSUES}}", "")
+        issues_used = bool(issues_section)
 
-        # Check for rollback context and inject if present
-        rollback_context = None
-        if load_rollback_context_callback:
-            rollback_context = load_rollback_context_callback()
+        rollback_context = (
+            load_rollback_context_callback() if load_rollback_context_callback else None
+        )
+        rollback_section = ""
         if rollback_context:
-            rollback_section = f"""## Previous Rollback Context
-
-A previous attempt at a task was rolled back due to eval regression. Consider this when suggesting approaches:
-
-- **Task that failed**: {rollback_context.get("task", "Unknown")}
-- **Reason for rollback**: {rollback_context.get("reason", "Unknown")}
-- **Details**: {json.dumps(rollback_context.get("details", {}), indent=2)}
-
-When addressing similar areas, try a different approach than what caused the regression."""
-            analyze_prompt = analyze_prompt.replace("{{ROLLBACK_CONTEXT}}", rollback_section)
+            rollback_section = (
+                "## Previous Rollback Context\n\n"
+                f"- Task: {rollback_context.get('task', 'Unknown')}\n"
+                f"- Reason: {rollback_context.get('reason', 'Unknown')}\n"
+                f"- Details: {json.dumps(rollback_context.get('details', {}), indent=2)}"
+            )
             progress("Found rollback context - incorporating into analysis")
-        else:
-            analyze_prompt = analyze_prompt.replace("{{ROLLBACK_CONTEXT}}", "")
+
+        evidence = {
+            "HARD_SIGNALS": signals_section,
+            "PROJECT_GOALS": goals_section,
+            "KNOWN_ISSUES": issues_section,
+            "ROLLBACK_CONTEXT": rollback_section,
+        }
 
         # Deferred MCP writes: when the opportunity provider is MCP-backed and the
         # approval gate is active, redirect the agent to write to a local staging
@@ -923,171 +945,124 @@ When addressing similar areas, try a different approach than what caused the reg
             _staging_stack.enter_context(self.opportunity_provider.staging(staging_path))
 
         try:
-            # Apply provider placeholders (static substitutions must precede this call).
-            # In staging mode, the MCP provider returns file-based write instructions.
             opp_placeholders = self.opportunity_provider.get_prompt_placeholders()
-            analyze_prompt = apply_provider_placeholders(analyze_prompt, opp_placeholders)
 
+            def render(name: str, **inputs: str) -> str:
+                prompt = apply_provider_placeholders(load_prompt_callback(name), opp_placeholders)
+                substitutions = {**evidence, **inputs}
+                return re.sub(
+                    r"\{\{([A-Z_]+)\}\}",
+                    lambda match: substitutions.get(match[1], match[0]),
+                    prompt,
+                )
+
+            no_findings = False
+
+            def produce_opportunities(feedback=None):
+                nonlocal no_findings
+                if feedback is None:
+                    output = run_agent_callback(render("analyze_prompt.md"))
+                else:
+                    output = run_agent_callback(
+                        render(
+                            "analyze_fix_prompt.md",
+                            OPPORTUNITIES_CONTENT=self._get_opportunities_content(),
+                            FEEDBACK=feedback,
+                        )
+                    )
+                no_findings = output.strip() == "NO_OPPORTUNITIES"
+                return output
+
+            review_failure = None
             if reviewer_callback is not None:
-                # Wrap analyze generation in ArtifactReviewLoop with explicit reviewer role.
-                def produce_opportunities(feedback=None):
-                    if feedback is None:
-                        run_agent_callback(analyze_prompt)
-                    else:
-                        ops_content = self._get_opportunities_content()
-                        fix_prompt = load_prompt_callback("analyze_fix_prompt.md")
-                        fix_prompt = fix_prompt.replace("{{OPPORTUNITIES_CONTENT}}", ops_content)
-                        fix_prompt = fix_prompt.replace("{{FEEDBACK}}", feedback)
-                        fix_prompt = fix_prompt.replace("{{HARD_SIGNALS}}", signals_section)
-                        fix_prompt = fix_prompt.replace("{{PROJECT_GOALS}}", goals_section)
-                        fix_prompt = apply_provider_placeholders(fix_prompt, opp_placeholders)
-                        run_agent_callback(fix_prompt)
-                    return self._get_opportunities_content()
 
-                def review_opportunities(ops_content):
-                    review_prompt = load_prompt_callback("analyze_review_prompt.md")
-                    review_prompt = review_prompt.replace("{{OPPORTUNITIES_CONTENT}}", ops_content)
-                    review_prompt = review_prompt.replace("{{HARD_SIGNALS}}", signals_section)
-                    review_prompt = review_prompt.replace("{{PROJECT_GOALS}}", goals_section)
-                    output = reviewer_callback(review_prompt)
+                def review_opportunities(_output):
+                    outcome = (
+                        "The analyzer explicitly reported no supported findings for this run. "
+                        "The provider may still contain earlier records."
+                        if no_findings
+                        else ""
+                    )
+                    output = reviewer_callback(
+                        render(
+                            "analyze_review_prompt.md",
+                            OPPORTUNITIES_CONTENT=self._get_opportunities_content(),
+                            ANALYZE_OUTCOME=outcome,
+                        )
+                    )
                     return self._parse_analyze_review_verdict(output)
 
                 loop = ArtifactReviewLoop(
                     name="Analyzer",
                     producer=produce_opportunities,
                     reviewer=review_opportunities,
-                    is_approved=lambda v: isinstance(v, dict) and v.get("verdict") == "APPROVED",
+                    is_approved=lambda verdict: verdict.get("verdict") == "APPROVED",
                     max_cycles=self.max_cycles,
                 )
                 loop_result = loop.run()
-
-                opportunities_file: str | None
-                if staging_active:
-                    _file_prov = FileOpportunityProvider(staging_path)
-                    opportunities = _file_prov.list_opportunities()
-                    opportunities_file = str(staging_path)
-                else:
-                    opportunities = self.opportunity_provider.list_opportunities()
-                    opportunities_file = (
-                        str(self.opportunity_provider.path)
-                        if isinstance(self.opportunity_provider, FileOpportunityProvider)
-                        else None
-                    )
-
                 if not loop_result.success:
-                    if log_callback:
-                        log_callback(
-                            "analyze_failed",
-                            reason="Review loop failed without approval",
-                            cycles=str(loop_result.cycles),
-                        )
-                    return {
-                        "success": False,
-                        "opportunities_file": opportunities_file,
-                        "cycles": loop_result.cycles,
-                        "error": loop_result.error or "Review loop failed without approval",
-                        "goals_used": goals_used,
-                        "issues_used": issues_used,
-                        "hard_signals": hard_signals,
-                    }
-
-                opportunity_count = len(opportunities)
-                result = {
-                    "success": True,
-                    "opportunities_file": opportunities_file,
-                    "goals_used": goals_used,
-                    "issues_used": issues_used,
-                    "hard_signals": hard_signals,
-                    "opportunity_count": opportunity_count,
-                }
-                if staging_active:
-                    result["staged"] = True
-                    result["staging_file"] = str(staging_path)
-                if log_callback:
-                    log_callback(
-                        "analyze_completed",
-                        opportunities_file=opportunities_file,
-                        opportunity_count=str(opportunity_count),
-                        goals_used=str(goals_used),
-                        issues_used=str(issues_used),
-                        hard_signals_count=str(hard_signals.get("total_signals", 0)),
-                    )
-                print()
-                print("=== Analysis Complete ===")
-                print(f"Hard signals collected: {hard_signals.get('total_signals', 0)}")
-                print(f"Opportunities file: {opportunities_file or 'provider-managed'}")
-                print(f"Opportunities found: {opportunity_count}")
-                if goals_used:
-                    print("Project goals: incorporated from goals.md")
-                if issues_used:
-                    print("Known issues: incorporated from issues file")
-                return result
-
-            # Single-pass path: reviewer_callback is None
-            output = run_agent_callback(analyze_prompt)
-
-            if staging_active:
-                _file_prov = FileOpportunityProvider(staging_path)
-                opportunities = _file_prov.list_opportunities()
+                    review_failure = loop_result
+                output = loop_result.artifact or ""
             else:
-                opportunities = self.opportunity_provider.list_opportunities()
-            success = len(opportunities) > 0
-            if staging_active:
-                opportunities_file = str(staging_path) if success else None
-            else:
-                opportunities_file = (
-                    str(self.opportunity_provider.path)
-                    if success and isinstance(self.opportunity_provider, FileOpportunityProvider)
-                    else None
-                )
+                output = produce_opportunities()
 
-            result = {
-                "success": success,
+            provider = (
+                FileOpportunityProvider(staging_path) if staging_path else self.opportunity_provider
+            )
+            opportunities = [] if no_findings else provider.list_opportunities()
+            opportunities_file = (
+                str(provider.path) if isinstance(provider, FileOpportunityProvider) else None
+            )
+            result: dict[str, Any] = {
+                "success": False,
                 "opportunities_file": opportunities_file,
                 "goals_used": goals_used,
                 "issues_used": issues_used,
                 "hard_signals": hard_signals,
             }
-            if staging_active and success:
-                result["staged"] = True
-                result["staging_file"] = str(staging_path)
-
-            if success:
-                opportunity_count = len(opportunities)
-                result["opportunity_count"] = opportunity_count
-
+            if review_failure is not None:
+                error = review_failure.error or "Review loop failed without approval"
                 if log_callback:
-                    log_callback(
-                        "analyze_completed",
-                        opportunities_file=opportunities_file,
-                        opportunity_count=str(opportunity_count),
-                        goals_used=str(goals_used),
-                        issues_used=str(issues_used),
-                        hard_signals_count=str(hard_signals.get("total_signals", 0)),
-                    )
+                    log_callback("analyze_failed", reason=error, cycles=str(review_failure.cycles))
+                result.update(error=error, cycles=review_failure.cycles)
+                return result
 
-                # Print summary
-                print()
-                print("=== Analysis Complete ===")
-                print(f"Hard signals collected: {hard_signals.get('total_signals', 0)}")
-                print(f"Opportunities file: {opportunities_file or 'provider-managed'}")
-                print(f"Opportunities found: {opportunity_count}")
-                if goals_used:
-                    print("Project goals: incorporated from goals.md")
-                if issues_used:
-                    print("Known issues: incorporated from issues file")
-            else:
+            if reviewer_callback is None and not opportunities and not no_findings:
                 if log_callback:
                     log_callback(
                         "analyze_failed",
-                        reason="no opportunities created",
+                        reason="no opportunities created and no explicit empty outcome",
                         output=output[:2000],
                         hard_signals_count=str(hard_signals.get("total_signals", 0)),
                     )
-                print()
-                print("=== Analysis Failed ===")
-                print("The analysis agent did not create any opportunities")
+                print(
+                    "Analysis failed. The agent supplied neither opportunities nor an empty outcome."
+                )
+                result["opportunities_file"] = None
+                return result
 
+            count = len(opportunities)
+            result.update(success=True, opportunity_count=count, no_opportunities=count == 0)
+            if staging_active and count:
+                result.update(staged=True, staging_file=str(staging_path))
+            if log_callback:
+                log_callback(
+                    "analyze_completed",
+                    opportunities_file=opportunities_file,
+                    opportunity_count=str(count),
+                    goals_used=str(goals_used),
+                    issues_used=str(issues_used),
+                    hard_signals_count=str(hard_signals.get("total_signals", 0)),
+                )
+            print()
+            print("=== Analysis Complete ===")
+            print(f"Hard signals collected: {hard_signals.get('total_signals', 0)}")
+            print(f"Opportunities file: {opportunities_file or 'provider-managed'}")
+            print(f"Opportunities found: {count}")
+            if goals_used:
+                print("Project goals: incorporated from goals.md")
+            if issues_used:
+                print("Known issues: incorporated from issues file")
             return result
         finally:
             _staging_stack.close()
@@ -2421,7 +2396,7 @@ When addressing similar areas, try a different approach than what caused the reg
     def _select_opportunity(
         self, opportunities: list[Opportunity] | None = None
     ) -> Opportunity | None:
-        """Return the top identified opportunity by ROI score.
+        """Return the top identified opportunity by priority and ROI.
 
         When *opportunities* is provided (e.g. read from a staging file), uses
         that list directly.  Otherwise queries the configured provider.
@@ -2438,8 +2413,7 @@ When addressing similar areas, try a different approach than what caused the reg
         if not identified:
             return None
 
-        ranked = sorted(identified, key=lambda o: o.roi_score or 0.0, reverse=True)
-        return ranked[0]
+        return max(identified, key=lambda opportunity: opportunity.selection_key)
 
     # =========================================================================
     # Full cycle
@@ -2522,6 +2496,11 @@ When addressing similar areas, try a different approach than what caused the reg
 
             opportunity_count = analyze_result.get("opportunity_count", 0)
             self._cycle_log("ANALYZE", f"Found {opportunity_count} opportunities")
+
+            if analyze_result.get("no_opportunities"):
+                self._cycle_log_complete("SUCCESS")
+                progress("No opportunities found. Cycle complete.")
+                return 0
 
             # When opportunities were staged to a local file (deferred MCP write),
             # read them from the staging file for selection.

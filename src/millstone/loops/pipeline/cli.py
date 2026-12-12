@@ -256,7 +256,7 @@ def _build_analyze_selection(
     return SelectionStrategy(
         mode="top_n",
         n=1,
-        sort_key="roi_score",
+        sort_key="selection_key",
         on_select=_adopt_selected,
     )
 

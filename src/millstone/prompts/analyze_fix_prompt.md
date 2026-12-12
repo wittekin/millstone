@@ -6,15 +6,17 @@ Current opportunities:
 Feedback:
 {{FEEDBACK}}
 
-Hard signals:
 {{HARD_SIGNALS}}
 
-Project goals:
 {{PROJECT_GOALS}}
+
+{{KNOWN_ISSUES}}
+
+{{ROLLBACK_CONTEXT}}
 
 {{OPPORTUNITY_WRITE_INSTRUCTIONS}}
 
 Edit the existing entries in place.
 Do not append a new copy.
 Preserve the checklist structure and field names.
-Address every feedback item, remove speculation, merge duplicates, and re-sort by ROI.
+Address every feedback item, remove resolved or unsupported findings, and merge duplicates. Sort by priority first and ROI within each tier. If no supported opportunities remain for this run, return exactly `NO_OPPORTUNITIES`.

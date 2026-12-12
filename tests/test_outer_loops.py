@@ -1,5 +1,8 @@
 """Tests for OuterLoopManager provider construction and injection."""
 
+import json
+import subprocess
+from importlib.resources import files
 from pathlib import Path
 
 import pytest
@@ -18,6 +21,11 @@ from millstone.artifacts.models import (
     TaskStatus,
 )
 from millstone.loops.outer import OuterLoopManager
+from millstone.loops.pipeline.cli import _build_analyze_selection
+from millstone.loops.pipeline.executor import PipelineExecutor
+from millstone.loops.pipeline.pipeline import ApprovalGate, PipelineDefinition
+from millstone.loops.pipeline.stages import AnalyzeStage
+from millstone.runtime.orchestrator import Orchestrator
 
 
 def _make_outer_manager(repo_dir: Path, **kwargs) -> OuterLoopManager:
@@ -37,6 +45,171 @@ def _make_outer_manager(repo_dir: Path, **kwargs) -> OuterLoopManager:
         },
         **kwargs,
     )
+
+
+def _load_analyze_template(name: str) -> str:
+    return files("millstone.prompts").joinpath(name).read_text(encoding="utf-8")
+
+
+def test_analyze_labels_cached_test_failure_as_stale(temp_repo, monkeypatch):
+    manager = _make_outer_manager(temp_repo)
+    monkeypatch.setattr("millstone.loops.outer.shutil.which", lambda _: None)
+    current = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=temp_repo, text=True
+    ).strip()
+    stale = subprocess.check_output(["git", "rev-parse", "HEAD^"], cwd=temp_repo, text=True).strip()
+    evals_dir = manager.work_dir / "evals"
+    evals_dir.mkdir()
+    (evals_dir / "20260101_120000.json").write_text(
+        json.dumps(
+            {
+                "git_head": stale,
+                "timestamp": "2026-01-01T12:00:00",
+                "failed_tests": ["test_timeout.py::test_legacy_timeout"],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def analyze(prompt):
+        assert f"Checkout HEAD: `{current}`" in prompt
+        assert f"HEAD `{stale}` (stale; source commit differs" in prompt
+        assert "test_timeout.py::test_legacy_timeout" in prompt
+        assert "cached eval; tests were not rerun by this scan" in prompt
+        assert "Ruff: unavailable" in prompt
+        assert "All automated checks passed" not in prompt
+        return "NO_OPPORTUNITIES"
+
+    assert manager.run_analyze(
+        load_prompt_callback=_load_analyze_template,
+        run_agent_callback=analyze,
+    )["success"]
+
+
+def test_cycle_selects_priority_before_roi_in_both_paths(temp_repo, monkeypatch):
+    orch = Orchestrator(repo_dir=temp_repo)
+    try:
+        provider = orch._outer_loop_manager.opportunity_provider
+        for identifier, priority, roi in (
+            ("docs", "Low", 5.0),
+            ("regression-one", "High", 0.5),
+            ("regression-two", "High", 1.0),
+        ):
+            provider.write_opportunity(
+                Opportunity(
+                    identifier,
+                    identifier,
+                    OpportunityStatus.identified,
+                    "Verified example",
+                    priority=priority,
+                    roi_score=roi,
+                )
+            )
+        opportunities = provider.list_opportunities()
+        assert [(opp.priority, opp.roi_score) for opp in opportunities] == [
+            ("Low", 5.0),
+            ("High", 0.5),
+            ("High", 1.0),
+        ]
+        expected = "regression-two"
+        assert orch._select_opportunity().opportunity_id == expected
+        monkeypatch.setattr(orch, "run_analyze", lambda **_: {"success": True})
+        analysis = AnalyzeStage(orch).execute([])
+        selected = _build_analyze_selection(orch).apply(analysis.outputs, analysis)
+        assert [item.artifact_id for item in selected] == [expected]
+        assert provider.get_opportunity(expected).status == OpportunityStatus.adopted
+    finally:
+        orch.cleanup()
+
+
+def test_analyze_preserves_issue_and_rollback_context_through_revision(temp_repo):
+    manager = _make_outer_manager(temp_repo, max_cycles=2)
+    (temp_repo / "issues.md").write_text(
+        "Ticket TIMEOUT-42 reports a legacy failure.", encoding="utf-8"
+    )
+    reviews = iter(
+        [
+            '{"verdict":"NEEDS_REVISION","feedback":"Verify the fallback."}',
+            '{"verdict":"APPROVED","feedback":"No supported findings remain."}',
+        ]
+    )
+    agent_calls = []
+    reviewer_calls = []
+
+    def review(prompt):
+        reviewer_calls.append(prompt)
+        return next(reviews)
+
+    def analyze(prompt):
+        agent_calls.append(prompt)
+        return "NO_OPPORTUNITIES"
+
+    result = manager.run_analyze(
+        issues_file="issues.md",
+        load_prompt_callback=_load_analyze_template,
+        run_agent_callback=analyze,
+        reviewer_callback=review,
+        load_rollback_context_callback=lambda: {
+            "task": "Replace timeout parser",
+            "reason": "Broke zero precedence",
+            "details": {"test": "test_zero_precedence"},
+        },
+    )
+    assert result["success"]
+    assert len(agent_calls) == len(reviewer_calls) == 2
+    for prompt in [*agent_calls, *reviewer_calls]:
+        assert "TIMEOUT-42" in prompt
+        assert "Broke zero precedence" in prompt
+        assert "test_zero_precedence" in prompt
+    assert "Verify the fallback." in agent_calls[1]
+
+
+@pytest.mark.parametrize("reviewer_enabled", [False, True])
+def test_analyze_zero_findings_skips_existing_candidates_and_approval(
+    temp_repo, monkeypatch, reviewer_enabled
+):
+    orch = Orchestrator(repo_dir=temp_repo)
+    try:
+        manager = orch._outer_loop_manager
+        provider = manager.opportunity_provider
+        provider.write_opportunity(
+            Opportunity(
+                "existing", "Earlier opportunity", OpportunityStatus.identified, "Keep this record."
+            )
+        )
+        original = provider.path.read_bytes()
+        reviewer = (
+            (lambda _: '{"verdict":"APPROVED","feedback":"No supported findings."}')
+            if reviewer_enabled
+            else None
+        )
+
+        def analyze(**kwargs):
+            result = manager.run_analyze(
+                **kwargs,
+                load_prompt_callback=_load_analyze_template,
+                run_agent_callback=lambda _: "NO_OPPORTUNITIES",
+                reviewer_callback=reviewer,
+            )
+            assert result["success"] and result["no_opportunities"]
+            assert result["opportunity_count"] == 0
+            return result
+
+        monkeypatch.setattr(orch, "run_analyze", analyze)
+        stage = AnalyzeStage(orch)
+        assert stage.execute([]).outputs == []
+        pipeline = PipelineDefinition(
+            stages=[stage], gates={"analyze": ApprovalGate("analyze", "Approve opportunities")}
+        )
+
+        def unexpected_checkpoint(*args, **kwargs):
+            pytest.fail("An empty analysis should not wait for approval")
+
+        monkeypatch.setattr(orch, "save_outer_loop_checkpoint", unexpected_checkpoint)
+        assert PipelineExecutor(pipeline, orch).run() == 0
+        assert provider.path.read_bytes() == original
+    finally:
+        orch.cleanup()
 
 
 @pytest.mark.parametrize(
