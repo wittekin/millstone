@@ -6,9 +6,10 @@ lives, replacing all duplicated chaining in main() and run_cycle().
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from millstone.artifacts.models import Opportunity, OpportunityStatus
 from millstone.loops.pipeline.pipeline import PipelineDefinition
 from millstone.loops.pipeline.stage import HandoffKind, StageItem, StageResult
 from millstone.runtime.decision_gate import DECISION_GATE_EXIT_CODE, DecisionGateHalt
@@ -254,8 +255,8 @@ class PipelineExecutor:
         """Serialize StageItems for checkpoint persistence.
 
         For injected items (raw text), the ``original_text`` in metadata
-        preserves the full content for faithful resume.  For provider-backed
-        artifacts, the artifact_id is sufficient to re-load from the provider.
+        preserves the full content for faithful resume. Persist selected opportunity
+        evidence as well so a provider edit cannot change the objective on resume.
         """
         serialized = []
         for item in items:
@@ -269,6 +270,8 @@ class PipelineExecutor:
             # Persist raw artifact content for strings (injected text, design refs)
             if isinstance(item.artifact, str):
                 entry["artifact_text"] = item.artifact
+            elif isinstance(item.artifact, Opportunity):
+                entry["opportunity_snapshot"] = asdict(item.artifact)
             serialized.append(entry)
         return serialized
 
@@ -284,9 +287,14 @@ class PipelineExecutor:
             kind = HandoffKind(d["kind"])
             metadata = d.get("metadata", {})
 
-            # Prefer persisted text, then metadata original_text, then provider
-            artifact_text = d.get("artifact_text") or metadata.get("original_text")
-            artifact = artifact_text or self._load_artifact(kind, d["artifact_id"])
+            snapshot = d.get("opportunity_snapshot")
+            if kind == HandoffKind.OPPORTUNITY and snapshot:
+                artifact = Opportunity(
+                    **{**snapshot, "status": OpportunityStatus(snapshot["status"])}
+                )
+            else:
+                artifact_text = d.get("artifact_text") or metadata.get("original_text")
+                artifact = artifact_text or self._load_artifact(kind, d["artifact_id"])
 
             items.append(
                 StageItem(

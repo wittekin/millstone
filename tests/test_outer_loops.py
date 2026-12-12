@@ -908,12 +908,12 @@ def test_restore_snapshot_called_on_reference_integrity_failure(temp_repo):
 # ── run_design in-place revision detection tests ─────────────────────────────
 
 
-def _setup_design_test(temp_repo, design_provider, design_id="rev-design", opp_id="opp-rev"):
+def _setup_design_test(temp_repo, design_provider, *, linked=True):
     """Write prerequisite opportunity and design into providers, return manager."""
     manager = _make_outer_manager(temp_repo, design_provider=design_provider)
     manager.opportunity_provider.write_opportunity(
         Opportunity(
-            opportunity_id=opp_id,
+            opportunity_id="rev-design",
             title="Rev Opportunity",
             status=OpportunityStatus.identified,
             description="Desc",
@@ -921,11 +921,11 @@ def _setup_design_test(temp_repo, design_provider, design_id="rev-design", opp_i
     )
     design_provider.write_design(
         Design(
-            design_id=design_id,
+            design_id="rev-design",
             title="Rev Design",
             status=DesignStatus.draft,
             body="Original body.",
-            opportunity_ref=opp_id,
+            opportunity_ref="rev-design" if linked else None,
         )
     )
     return manager
@@ -955,7 +955,7 @@ def test_run_design_in_place_with_opportunity_id(temp_repo):
 def test_run_design_in_place_without_opportunity_id(temp_repo):
     """When opportunity_id=None (--design CLI path), in-place edit detected via body change."""
     design_provider = InMemoryDesignProvider()
-    manager = _setup_design_test(temp_repo, design_provider)
+    manager = _setup_design_test(temp_repo, design_provider, linked=False)
 
     def run_agent(prompt: str) -> str:
         # Agent edits existing design body without knowing opportunity_id
@@ -1399,7 +1399,7 @@ def test_run_design_with_reviewer_callback_opportunity_id_none(temp_repo):
     import json as _json
 
     design_provider = InMemoryDesignProvider()
-    manager = _setup_design_test(temp_repo, design_provider)
+    manager = _setup_design_test(temp_repo, design_provider, linked=False)
 
     approved_verdict = _json.dumps(
         {
@@ -1429,6 +1429,7 @@ def test_run_design_with_reviewer_callback_opportunity_id_none(temp_repo):
 
     assert result["success"] is True
     assert result["design_id"] == "rev-design"
+    assert design_provider.get_design("rev-design").opportunity_ref is None
 
 
 def test_design_fix_prompt_exists_and_contains_required_placeholders():
@@ -1436,7 +1437,7 @@ def test_design_fix_prompt_exists_and_contains_required_placeholders():
     from importlib.resources import files
 
     content = files("millstone.prompts").joinpath("design_fix_prompt.md").read_text()
-    assert "{{OPPORTUNITY}}" in content
+    assert "{{OBJECTIVE_CONTEXT}}" in content
     assert "{{DESIGN_CONTENT}}" in content
     assert "{{FEEDBACK}}" in content
 

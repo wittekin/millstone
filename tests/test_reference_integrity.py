@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -177,6 +178,82 @@ class TestReferenceIntegrityChecker:
 
 
 class TestOuterLoopReferenceIntegrity:
+    @pytest.mark.parametrize("review", [False, True])
+    def test_rejects_design_for_another_existing_opportunity(self, temp_repo, review):
+        manager = _make_outer_manager(temp_repo)
+        manager.max_cycles = 1
+        for opportunity_id in ("selected", "other"):
+            manager.opportunity_provider.write_opportunity(_make_opportunity(opportunity_id))
+
+        def write_wrong_design(_prompt):
+            manager.design_provider.write_design(_make_design(opportunity_ref="other"))
+            return "Draft written."
+
+        def unexpected_review(_prompt):
+            pytest.fail("A draft linked to the wrong opportunity should fail before review")
+
+        result = manager.run_design(
+            opportunity="Selected objective",
+            opportunity_id="selected",
+            load_prompt_callback=lambda name: name,
+            run_agent_callback=write_wrong_design,
+            reviewer_callback=unexpected_review if review else None,
+        )
+
+        assert result["success"] is False
+        assert "must be 'selected', found 'other'" in result["integrity_error"]
+        assert manager.design_provider.get_design("design-1").status is DesignStatus.draft
+        if review:
+            assert "must be 'selected'" in result["design_revision"]["feedback"]
+
+    @pytest.mark.parametrize(
+        ("before", "after", "error"),
+        [
+            ("opportunity_ref**: selected", "opportunity_ref**: other", "must be 'selected'"),
+            ("design_id**: design-1", "design_id**: moved", "Restore design_id to 'design-1'"),
+        ],
+    )
+    def test_revision_cannot_change_draft_identity(self, temp_repo, before, after, error):
+        manager = _make_outer_manager(temp_repo)
+        manager.max_cycles = 2
+        for opportunity_id in ("selected", "other"):
+            manager.opportunity_provider.write_opportunity(_make_opportunity(opportunity_id))
+        path = temp_repo / ".millstone" / "designs" / "design-1.md"
+        reviews = []
+
+        def author(prompt):
+            if prompt == "design_prompt.md":
+                manager.design_provider.write_design(_make_design(opportunity_ref="selected"))
+            else:
+                current = path.read_text(encoding="utf-8")
+                path.write_text(current.replace(before, after), encoding="utf-8")
+            return "Draft written."
+
+        def reject(prompt):
+            reviews.append(prompt)
+            return json.dumps(
+                {
+                    "verdict": "NEEDS_REVISION",
+                    "strengths": [],
+                    "issues": ["Add measurable criteria."],
+                    "questions": [],
+                }
+            )
+
+        result = manager.run_design(
+            opportunity="Selected objective",
+            opportunity_id="selected",
+            load_prompt_callback=lambda name: name,
+            run_agent_callback=author,
+            reviewer_callback=reject,
+        )
+
+        assert len(reviews) == 1
+        assert result["success"] is False
+        assert error in result["integrity_error"]
+        assert result["design_revision"]["design_id"] == "design-1"
+        assert "status**: draft" in path.read_text(encoding="utf-8")
+
     def test_run_design_succeeds_with_opportunity_id_substitution(self, temp_repo):
         manager = _make_outer_manager(temp_repo)
         designs_dir = temp_repo / ".millstone" / "designs"

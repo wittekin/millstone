@@ -96,19 +96,6 @@ def _write_design_file(repo: Path, name: str = "test-design") -> Path:
 # ---------------------------------------------------------------------------
 
 _DESIGN_STUB_ID = "add-caching"
-_DESIGN_STUB_OPP_ID = "add-caching"  # slug of "Add caching"; must exist in opportunities.md
-
-
-def _write_opportunities_stub(repo: Path) -> None:
-    """Write a minimal opportunities.md so the design integrity check has a reference to resolve."""
-    opp_file = repo / ".millstone" / "opportunities.md"
-    opp_file.parent.mkdir(parents=True, exist_ok=True)
-    opp_file.write_text(
-        f"- [ ] **Add caching**\n"
-        f"  - Opportunity ID: {_DESIGN_STUB_OPP_ID}\n"
-        f"  - Description: Add a caching layer.\n"
-        f"  - ROI Score: 7.0\n"
-    )
 
 
 def _write_design_stub(repo: Path) -> None:
@@ -120,7 +107,7 @@ def _write_design_stub(repo: Path) -> None:
         f"- **design_id**: {_DESIGN_STUB_ID}\n"
         f"- **title**: Add caching\n"
         f"- **status**: draft\n"
-        f"- **opportunity_ref**: {_DESIGN_STUB_OPP_ID}\n\n"
+        "- **opportunity_ref**:\n\n"
         "---\n\nDesign content.\n"
     )
 
@@ -189,9 +176,6 @@ class TestDesignCompleteHappyPath:
         """
         # Start with an empty tasklist so the planned task is the only pending one.
         (temp_repo / ".millstone" / "tasklist.md").write_text("# Tasklist\n\n")
-
-        # Seed opportunities.md so the design integrity check has a reference to resolve.
-        _write_opportunities_stub(temp_repo)
 
         # Design phase: author writes design file; reviewer approves via ArtifactReviewLoop.
         stub_cli.add(role="author", output="Design created.", side_effect=_write_design_stub)

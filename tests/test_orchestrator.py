@@ -9067,8 +9067,9 @@ class TestDesignInfrastructure:
                 # Verify run_claude was called with design prompt content on first call
                 assert mock_claude.call_count >= 1
                 first_prompt = mock_claude.call_args_list[0][0][0]
-                assert "create a concrete design" in first_prompt.lower()
+                assert "write an implementation design" in first_prompt.lower()
                 assert "Test opportunity description" in first_prompt
+                assert "{{OBJECTIVE_CONTEXT}}" not in first_prompt
                 assert "{{OPPORTUNITY}}" not in first_prompt
                 assert "{{OPPORTUNITY_ID}}" not in first_prompt
         finally:
@@ -9155,7 +9156,7 @@ class TestDesignInfrastructure:
 
                 mock_claude.side_effect = side_effect
 
-                result = orch.run_design("Add caching layer")
+                result = orch.run_design("Add caching layer", opportunity_id="test-opportunity")
 
             assert result["success"] is True
             assert result["design_file"] is not None
@@ -9219,7 +9220,7 @@ class TestDesignInfrastructure:
 
                 mock_claude.side_effect = side_effect
 
-                orch.run_design("Test opportunity")
+                orch.run_design("Test opportunity", opportunity_id="test-opportunity")
 
             assert orch.log_file.exists()
             log_content = orch.log_file.read_text()
@@ -9284,7 +9285,7 @@ class TestDesignInfrastructure:
 
                 mock_claude.side_effect = side_effect
 
-                orch.run_design("Test opportunity")
+                orch.run_design("Test opportunity", opportunity_id="test-opportunity")
 
             captured = capsys.readouterr()
             assert "Design Complete" in captured.out
@@ -9352,7 +9353,7 @@ class TestDesignInfrastructure:
 
                 mock_claude.side_effect = side_effect
 
-                result = orch.run_design("Test opportunity")
+                result = orch.run_design("Test opportunity", opportunity_id="test-opportunity")
 
             assert result["success"] is True
             assert "new-design.md" in result["design_file"]
@@ -9402,7 +9403,7 @@ class TestDesignInfrastructure:
                 return '{"verdict": "APPROVED", "strengths": [], "issues": [], "questions": []}'
 
             with patch.object(orch, "run_claude", side_effect=create_new_file_and_return):
-                result = orch.run_design("Add new feature")
+                result = orch.run_design("Add new feature", opportunity_id="test-opportunity")
 
             assert result["success"] is True
             assert result["design_file"].endswith("new-feature.md")
@@ -9530,7 +9531,8 @@ class TestReviewDesign:
             # Verify run_claude was called with review design prompt content
             mock_claude.assert_called_once()
             prompt = mock_claude.call_args[0][0]
-            assert "correctness, completeness, and execution readiness" in prompt.lower()
+            assert "confirm the scope decision" in prompt.lower()
+            assert "{{OBJECTIVE_CONTEXT}}" not in prompt
             assert "Test design content" in prompt
             assert "{{DESIGN_CONTENT}}" not in prompt
 
