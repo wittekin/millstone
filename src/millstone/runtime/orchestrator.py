@@ -88,6 +88,7 @@ from millstone.runtime.decision_gate import (
 )
 from millstone.runtime.profile import ProfileRegistry
 from millstone.runtime.release import prepare_changelog
+from millstone.runtime.verification import Verification, VerificationResult
 from millstone.utils import (
     cli_error_guidance,
     extract_claude_result,
@@ -115,6 +116,7 @@ class BuilderArtifact:
     sanity_flags: str | None = None
     review_base: str | None = None
     commit_parent: str = ""
+    verification: VerificationResult | None = None
 
 
 @dataclass
@@ -437,6 +439,7 @@ class Orchestrator:
         model_reviewer: str | None = None,
         model_analyzer: str | None = None,
         role_efforts: dict[str, str] | None = None,
+        worker_verification: dict[str, Any] | None = None,
     ):
         self.max_cycles = max_cycles
         self.required_approvals = max(1, required_approvals)
@@ -675,6 +678,12 @@ class Orchestrator:
 
         # Load main configuration
         self.config = load_config(self.repo_dir)
+        try:
+            self.verification = Verification.from_config(
+                self.config if worker_verification is None else worker_verification
+            )
+        except ValueError as exc:
+            raise ConfigurationError(str(exc)) from exc
         self._model_analyzer = model_analyzer or self.config.get("model_analyzer")
         self._role_efforts = {
             role: (role_efforts or {}).get(role, self.config.get(f"effort_{role}"))
@@ -2505,7 +2514,7 @@ class Orchestrator:
                 ("Risk", task.risk),
                 ("Design reference", task.design_ref),
                 ("Opportunity reference", task.opportunity_ref),
-                ("Context reference", task.context),
+                ("Context", task.context),
             ):
                 if value:
                     lines.append(f"{name}: {value}")
@@ -2685,8 +2694,6 @@ class Orchestrator:
         return self._tasklist_manager.extract_current_task_risk()
 
     def extract_current_task_context_file(self) -> str | None:
-        if self._selected_task_item is not None:
-            return self._selected_task_item.context
         if self._selected_task_context_file:
             return self._selected_task_context_file
         if self._selected_task_line or self.task:
@@ -4325,7 +4332,7 @@ class Orchestrator:
             self.apply_risk_settings(metadata.get("risk"))
             self.current_task_group = None
             self._selected_task_line = task_text
-            self._selected_task_context_file = metadata.get("context")
+            self._selected_task_context_file = metadata.get("context_file")
         elif restored_task_state:
             self.current_task_title = restored_task_state.get("selected_task_title") or "task"
             task_text = restored_task_state.get("current_task_text") or self.current_task_title
@@ -4333,7 +4340,6 @@ class Orchestrator:
             self.apply_risk_settings(restored_task_state.get("current_task_risk"))
             self.current_task_group = restored_task_state.get("current_task_group")
             self._selected_task_line = restored_task_state.get("selected_task_line") or task_text
-            self._selected_task_context_file = restored_task_state.get("selected_task_context_file")
             self._selected_task_item = self._deserialize_task_item(
                 restored_task_state.get("selected_task_item")
             )
@@ -4349,7 +4355,6 @@ class Orchestrator:
             self.apply_risk_settings(selected.risk)
             self.current_task_group = None
             self._selected_task_line = selected.title
-            self._selected_task_context_file = selected.context
             if isinstance(provider, FileTasklistProvider):
                 self.current_task_group = self._tasklist_manager.extract_current_task_group(
                     task_id=selected.task_id
@@ -4361,7 +4366,11 @@ class Orchestrator:
             return False
         self._selected_task_title = self.current_task_title
         self._current_task_text = task_text
-        self._get_selected_task_item()
+        pinned = self._get_selected_task_item()
+        if not self.task and pinned:
+            # Old checkpoints also cached inline Context prose as a path. Re-derive
+            # the explicit annotation from the pinned record, never the live queue.
+            self._selected_task_context_file = self._tasklist_manager.context_path(pinned.raw or "")
 
         if review_feedback is not None:
             live_task = self._selected_task_item
@@ -4551,17 +4560,24 @@ class Orchestrator:
         # Define Loop components
         def builder_producer(feedback: str | None = None) -> BuilderArtifact:
             task_repair: TasklistItem | None = None
+            notice = ""
+            if self.verification:
+                notice = (
+                    "\n\nMillstone will run project verification after your pass. "
+                    "Do not run this command yourself or request sandbox exceptions: "
+                    f"{json.dumps(self.verification.command)}"
+                )
             if feedback:
                 progress(
                     f"{self._task_prefix()} Cycle {self.cycle + 1}/{self.max_cycles}: Applying fixes..."
                 )
                 msg = self._build_scoped_feedback_prompt(feedback)
-                output = self.run_agent(msg, resume=self.builder_session_id, role="author")
+                output = self.run_agent(msg + notice, resume=self.builder_session_id, role="author")
             else:
                 progress(f"{self._task_prefix()} Running builder...")
                 self._analyze_task_complexity(task_text)
                 prompt = self.get_task_prompt() if self.task else self.get_tasklist_prompt()
-                output = self.run_agent(prompt, role="author")
+                output = self.run_agent(prompt + notice, role="author")
 
             self.builder_session_id = self._agent_session_id(output) or self.builder_session_id
             if feedback and self._tasklist_fix_enabled():
@@ -4672,6 +4688,28 @@ class Orchestrator:
                     f"{sanity_flags}\n\n{dangerous_flags}" if sanity_flags else dangerous_flags
                 )
             artifact.sanity_flags = sanity_flags
+            if self.verification:
+                progress(f"{self._task_prefix()} Running project verification...")
+                check = self.verification.run(self.repo_dir)
+                artifact.verification = check
+                self.log(
+                    "project_verification",
+                    cycle=self.cycle + 1,
+                    exit_code=check.exit_code,
+                    error=check.error,
+                )
+                if not check.passed:
+                    progress(f"Project verification failed ({check.error or check.exit_code}).")
+                if (
+                    self.git("rev-parse", "HEAD", check=True).strip() != artifact.commit_parent
+                    or self._candidate_diff(artifact.review_base or artifact.commit_parent)
+                    != artifact.git_diff
+                    or self.git("ls-files", "--others", "--exclude-standard", check=True).strip()
+                ):
+                    return (
+                        False,
+                        "Candidate changed during verification. Review the changes and retry.",
+                    )
 
             return True, None
 
@@ -4683,14 +4721,22 @@ class Orchestrator:
             # "new_each_task", so this won't leak across tasks.
             reviewer_resume = self.reviewer_session_id
 
+            prompt = self.get_review_prompt(
+                artifact.output,
+                artifact.git_diff,
+                artifact.task_repair,
+                sanity_flags=artifact.sanity_flags,
+                review_base=artifact.review_base,
+            )
+            if artifact.verification and self.verification:
+                prompt += (
+                    "\n\nUse this cycle's check for the candidate above. Do not rerun it or "
+                    "request sandbox exceptions. Command: "
+                    f"{json.dumps(self.verification.command)}\n\n"
+                    + artifact.verification.evidence()
+                )
             review_output = self.run_agent(
-                self.get_review_prompt(
-                    artifact.output,
-                    artifact.git_diff,
-                    artifact.task_repair,
-                    sanity_flags=artifact.sanity_flags,
-                    review_base=artifact.review_base,
-                ),
+                prompt,
                 role="reviewer",
                 output_schema="review_decision",
                 resume=reviewer_resume,
@@ -4721,6 +4767,9 @@ class Orchestrator:
                         print(f"WARN: Review sanity check flagged: {review_sanity_flag}")
                         # Treat unparseable + flagged review as REQUEST_CHANGES
                         approved = False
+
+            if artifact.verification and not artifact.verification.passed:
+                approved = False
 
             # Update metrics and diff for false positive detection
             if decision:
@@ -4760,6 +4809,8 @@ class Orchestrator:
                     f"[Review sanity check flagged: {review_sanity_flag}]\n\n" + feedback_text
                 )
 
+            if artifact.verification and not approved:
+                feedback_text = artifact.verification.evidence() + "\n\n" + feedback_text
             return BuilderVerdict(approved, decision, review_output, feedback_text)
 
         # State tracking for the loop
@@ -5030,9 +5081,9 @@ class Orchestrator:
         if self.quiet:
             return
 
-        sep = "━" * 42
+        sep = "=" * 42
         print(f"\n{sep}")
-        print(f'━━━ Task Failed: "{task_title}" ━━━')
+        print(f'Task Failed: "{task_title}"')
         if error:
             print(f"Reason: {error}")
         print()
@@ -5653,7 +5704,9 @@ class Orchestrator:
 def main():
     # Preserve the selected encoding and escape only characters the sink cannot represent.
     for stream in (sys.stdout, sys.stderr):
-        if getattr(stream, "errors", None) == "strict" and hasattr(stream, "reconfigure"):
+        if getattr(stream, "errors", None) in ("strict", "surrogateescape") and hasattr(
+            stream, "reconfigure"
+        ):
             stream.reconfigure(errors="backslashreplace")
     try:
         _main()
@@ -5829,6 +5882,7 @@ Remote backlog scoping (Jira / Linear / GitHub):
         help="Repository directory to operate on. Useful for running in a git worktree. "
         "Defaults to current working directory.",
     )
+    parser.add_argument("--worker-verification", type=json.loads, help=argparse.SUPPRESS)
     parser.add_argument(
         "--shared-state-dir",
         type=str,
@@ -6837,6 +6891,7 @@ Remote backlog scoping (Jira / Linear / GitHub):
         merge_strategy=args.merge_strategy,
         worktree_root=args.worktree_root,
         shared_state_dir=args.shared_state_dir,
+        worker_verification=args.worker_verification,
         merge_max_retries=args.merge_max_retries,
         worktree_cleanup=args.worktree_cleanup,
         no_tasklist_edits=args.no_tasklist_edits,

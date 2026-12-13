@@ -1,3 +1,4 @@
+import json
 import signal
 import subprocess
 import sys
@@ -731,6 +732,9 @@ class TestParallelOrchestratorPhase2:
         return _rev_parse(worktree_path, "HEAD")
 
     def test_worker_command_forwards_cli_and_cycle_settings(self, temp_repo):
+        (temp_repo / ".millstone/config.toml").write_text(
+            'verification_command = ["bash", "check.sh", "all"]\nverification_timeout = 90\n'
+        )
         orch = Orchestrator(
             repo_dir=temp_repo,
             parallel_enabled=True,
@@ -749,6 +753,10 @@ class TestParallelOrchestratorPhase2:
         po = ParallelOrchestrator(orch)
         cmd = po._worker_command("task text", temp_repo / ".millstone" / "worktrees" / "task-t1")
 
+        assert json.loads(cmd[cmd.index("--worker-verification") + 1]) == {
+            "verification_command": ["bash", "check.sh", "all"],
+            "verification_timeout": 90,
+        }
         assert "--cli" in cmd
         assert cmd[cmd.index("--cli") + 1] == "codex"
         assert "--cli-builder" in cmd

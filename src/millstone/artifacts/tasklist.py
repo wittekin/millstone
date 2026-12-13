@@ -214,6 +214,12 @@ class TasklistManager:
 
         return criteria
 
+    @staticmethod
+    def context_path(task_text: str) -> str | None:
+        """Only an explicit HTML annotation authorizes a file lookup."""
+        match = re.search(r"<!--\s*context:\s*([^\s>]+)\s*-->", task_text)
+        return match[1] if match else None
+
     def extract_current_task_context_file(self) -> str | None:
         """Extract the context file path for the first unchecked task from the tasklist.
 
@@ -822,9 +828,7 @@ class TasklistManager:
 
         # Parse HTML comment context annotation: <!-- context: path/to/file.md -->
         # This can appear anywhere in the task text (not just indented lines with -)
-        context_match = re.search(r"<!--\s*context:\s*([^\s>]+)\s*-->", task_text)
-        if context_match:
-            result["context_file"] = context_match.group(1).strip()
+        result["context_file"] = self.context_path(task_text)
 
         # Parse multi-line acceptance criteria block
         result["acceptance_criteria"] = self._extract_acceptance_criteria(task_text)

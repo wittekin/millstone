@@ -63,13 +63,13 @@ If you reply back to the user, you are handing control back to them which means 
 ### Inner Loop (Task Execution)
 
 ```
-Builder → Mechanical checks → Implementation sanity (advisory) → Reviewer → Commit if approved
+Builder → Mechanical checks → Implementation sanity (advisory) → Optional project verification → Reviewer → Commit if approved
 ```
 
 1. Builder agent implements task from tasklist or --task
 2. Mechanical checks (LoC threshold, sensitive files)
 3. Implementation sanity check reads the pinned task and bounded candidate evidence. Any flag goes to the reviewer.
-4. Reviewer agent evaluates changes
+4. Millstone runs any configured project verification command and gives the reviewer its result. A failed check blocks approval. Revision feedback includes the result for the next builder pass.
 5. A review that fails to parse triggers an advisory sanity check on the same excerpt sent to the builder. Approval requires a valid structured verdict.
 6. Ask the builder to draft a commit message from the approved diff. Millstone stages the approved content and verifies the resulting Git commit.
 7. If reviewer returns `TASK_IMPOSSIBLE`: stop early with a recommended tasklist fix by default; with `--allow-tasklist-fix`, let the builder repair the selected tasklist entry and corresponding code in the next cycle through the active tasklist provider
@@ -163,6 +163,7 @@ Key config options:
 - `required_approvals`, `allow_tasklist_fix`
 - `eval_on_commit` - Run tests after each commit
 - `eval_scripts` - Custom scripts to run during eval
+- `verification_command`, `verification_timeout` - Optional trusted host command as an argument array and timeout in seconds (default 600) before code review
 - `approve_opportunities`, `approve_designs`, `approve_plans` - Human-in-loop gates
 - `review_designs` - Auto-review designs before planning
 - `cli` - Default CLI provider (`claude`, `codex`, `antigravity`, `gemini`, or `opencode`)

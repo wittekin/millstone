@@ -219,16 +219,24 @@ def test_git_exclude(temp_repo, policy):
 
 
 @pytest.mark.parametrize("encoding", ["cp1252", "utf-8"])
-def test_redirected_output(encoding, monkeypatch):
+@pytest.mark.parametrize("errors", ["strict", "surrogateescape"])
+def test_redirected_output(encoding, errors, monkeypatch):
     from millstone.runtime import orchestrator
 
     def emit():
+        Orchestrator._print_failure_summary(
+            SimpleNamespace(quiet=False, log_file="test.log"),
+            "Lesson \u79d1",
+            "test \u2717",
+            None,
+            error="Max cycles",
+        )
         print("success \u2713 \u2500 \u79d1")
         print("failure \u2717", file=sys.stderr)
         raise SystemExit(7)
 
     streams = [
-        io.TextIOWrapper(io.BytesIO(), encoding=encoding, errors="strict", write_through=True)
+        io.TextIOWrapper(io.BytesIO(), encoding=encoding, errors=errors, write_through=True)
         for _ in range(2)
     ]
     monkeypatch.setattr(sys, "stdout", streams[0])
@@ -237,6 +245,8 @@ def test_redirected_output(encoding, monkeypatch):
     with pytest.raises(SystemExit) as exc:
         main()
     assert exc.value.code == 7
+    assert b"\\u2501" not in streams[0].buffer.getvalue()
+    assert "Reason: Max cycles" in streams[0].buffer.getvalue().decode(encoding)
     assert "success" in streams[0].buffer.getvalue().decode(encoding)
     assert "failure" in streams[1].buffer.getvalue().decode(encoding)
     if encoding == "utf-8":
