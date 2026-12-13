@@ -2277,7 +2277,7 @@ class OuterLoopManager:
             print(f"\n=== Planning Failed ===\n{error_msg}")
             return {"success": False, "tasks_added": 0, "error": error_msg}
         if design.status == DesignStatus.draft:
-            progress(f"Warning: Planning design {design_id} with draft status (unreviewed)")
+            progress(f"Warning: Planning design {design_id} without a confirmed review")
         if load_prompt_callback is None:
             raise ValueError("load_prompt_callback is required")
         if run_agent_callback is None:

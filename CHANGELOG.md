@@ -6,6 +6,13 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+## [0.6.35] - 2026-12-12
+
+### Fixed
+
+- Warn when a design header is missing its closing `---` and treat the design as unreviewed until the header is repaired.
+- Read and update status only in the leading design header. Examples and horizontal rules in the body cannot grant approval or cause example text to be rewritten.
+
 ## [0.6.34] - 2026-12-12
 
 ### Changed
