@@ -11329,7 +11329,7 @@ class TestTaskAtomizer:
             warning_index = next(
                 i
                 for i, event in enumerate(events)
-                if event[0] == "progress" and "draft status" in event[1]
+                if event[0] == "progress" and "without a confirmed review" in event[1]
             )
             first_agent_call_index = next(
                 i for i, event in enumerate(events) if event[0] == "run_claude"

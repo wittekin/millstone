@@ -5,6 +5,8 @@ Contains FileOpportunityProvider, FileDesignProvider, FileTasklistProvider.
 
 import datetime
 import re
+from codecs import BOM_UTF8
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +29,7 @@ from millstone.artifacts.models import (
     TaskStatus,
 )
 from millstone.artifacts.tasklist import TasklistManager
-from millstone.utils import progress, read_project_text
+from millstone.utils import progress, read_project_text, replace_project_bytes
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -400,6 +402,62 @@ def _design_status(value: str) -> DesignStatus:
     return DesignStatus.draft
 
 
+@dataclass
+class _DesignHeader:
+    metadata: dict[str, str] = field(default_factory=dict)
+    status_span: tuple[int, int] | None = None
+    body_start: int = 0
+    error: str | None = None
+
+    @classmethod
+    def parse(cls, content: str) -> "_DesignHeader":
+        """Only the leading metadata block can supply a status or a writable span."""
+        header = cls()
+        heading_seen = False
+        canonical = False
+        legacy = False
+        offset = 0
+        for line in content.splitlines(keepends=True):
+            start = offset
+            offset += len(line)
+            if not line.strip():
+                continue
+            if line.startswith("# ") and not (canonical or legacy or heading_seen):
+                heading_seen = True
+                if line.startswith("# Design:"):
+                    header.metadata["title"] = line.removeprefix("# Design:").strip()
+                continue
+            if canonical and line.rstrip() == "---":
+                header.body_start = offset
+                return header
+            match = re.fullmatch(r"- \*\*(\w+)\*\*:[ \t]*(.*)", line.rstrip())
+            if match and not legacy:
+                canonical = True
+            elif not canonical:
+                match = re.fullmatch(
+                    r"(Status|Created|Updated|Author|Opportunity|Opportunity Ref):[ \t]*(.*)",
+                    line.rstrip(),
+                    re.IGNORECASE,
+                )
+                if not match:
+                    break
+                legacy = True
+            else:
+                break
+            key = match[1].lower()
+            if key == "status":
+                if header.status_span is not None:
+                    header.error = "Duplicate design status. Keep one status in the header."
+                    return header
+                header.status_span = (start + match.start(2), start + match.end(2))
+            header.metadata[key] = match[2].strip()
+        if canonical:
+            header.error = (
+                "Missing design header divider. Add --- on its own line after the metadata."
+            )
+        return header
+
+
 class FileDesignProvider(DesignProviderBase):
     """File-backed DesignProvider reading/writing files under a configured directory.
 
@@ -451,97 +509,41 @@ class FileDesignProvider(DesignProviderBase):
         f = self.path / f"{design_id}.md"
         if not f.exists():
             raise FileNotFoundError(f"design file not found: {f}")
+        # Keep the original UTF-8 BOM and line endings, including mixed endings in examples.
+        raw = f.read_bytes()
+        bom = BOM_UTF8 if raw.startswith(BOM_UTF8) else b""
+        try:
+            content = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            content = read_project_text(f)
+        header = _DesignHeader.parse(content)
+        if header.error:
+            raise ValueError(f"{f}: {header.error}")
+        if header.status_span is None:
+            raise ValueError(f"no status line found in design file: {f}")
+        start, end = header.status_span
+        if status != DesignStatus.draft and _design_status(content[start:end]) == status:
+            return  # Preserve a dated approval on an idempotent update.
+        updated = content[:start] + status.value + content[end:]
+        replace_project_bytes(f, bom + updated.encode("utf-8"))
+
+    def _parse_file(self, f: Path) -> Design:
         content = read_project_text(f)
-
-        for line in content.splitlines():
-            existing = re.match(r"^(?:- \*\*status\*\*: |Status: )(.+)$", line)
-            if existing and _design_status(existing[1]) == status and status != DesignStatus.draft:
-                return  # Preserve the approver and date on an idempotent update.
-            if line.strip() == "---":
-                break
-        # Canonical format: - **status**: <value>
-        canonical_pat = re.compile(r"^(- \*\*status\*\*: )(.+)$", re.MULTILINE)
-        if canonical_pat.search(content):
-            f.write_text(canonical_pat.sub(rf"\g<1>{status.value}", content), encoding="utf-8")
-            return
-
-        # Legacy format: Status: <value>
-        legacy_pat = re.compile(r"^(Status: )(.+)$", re.MULTILINE)
-        if legacy_pat.search(content):
-            f.write_text(legacy_pat.sub(rf"\g<1>{status.value}", content), encoding="utf-8")
-            return
-
-        raise ValueError(f"no status line found in design file: {f}")
-
-    # ------------------------------------------------------------------
-    # Parsing helpers
-    # ------------------------------------------------------------------
-
-    def _parse_file(self, f: Path) -> Design | None:
-        content = read_project_text(f)
-        design = self._parse_canonical(f.stem, content)
-        if design is None:
-            design = self._parse_legacy(f.stem, content)
-        return design
-
-    def _parse_canonical(self, stem: str, content: str) -> Design | None:
-        """Parse canonical metadata-block format (- **field**: value before ---)."""
-        sep_match = re.search(r"^---\s*$", content, re.MULTILINE)
-        if not sep_match:
-            return None
-
-        header = content[: sep_match.start()]
-        body = content[sep_match.end() :].lstrip("\n")
-
-        meta: dict[str, str] = {}
-        for line in header.splitlines():
-            m = re.match(r"^- \*\*(\w+)\*\*:\s*(.*)", line)
-            if m:
-                meta[m.group(1).lower()] = m.group(2).strip()
-
-        # Require at least one recognized canonical metadata field
-        if not meta:
-            return None
-
-        design_id = meta.get("design_id", stem)
-        title = meta.get("title", stem)
-        status_str = meta.get("status", "draft").lower()
-        status = _design_status(status_str)
-
-        opportunity_ref = meta.get("opportunity_ref") or None
-
-        design = Design(
-            design_id=design_id,
-            title=title,
-            status=status,
-            body=body,
-            opportunity_ref=opportunity_ref,
-        )
-        design.review_summary = meta.get("review_summary") or None
-        design.tasklist_ref = meta.get("tasklist_ref") or None
-        return design
-
-    def _parse_legacy(self, stem: str, content: str) -> Design | None:
-        """Parse legacy # Design: Title + Status: Value format."""
-        title = stem
-        status = DesignStatus.draft
-
-        for line in content.splitlines():
-            m = re.match(r"^# Design:\s*(.+)", line)
-            if m:
-                title = m.group(1).strip()
-                continue
-            m = re.match(r"^Status:\s*(.+)", line, re.IGNORECASE)
-            if m:
-                status_str = m.group(1).strip().lower()
-                status = _design_status(status_str)
-
+        header = _DesignHeader.parse(content)
+        meta = header.metadata
+        if header.error:
+            progress(f"Warning: {f}: {header.error} Treating design as unreviewed.")
+            status = DesignStatus.draft
+        else:
+            status = _design_status(meta.get("status", "draft"))
         return Design(
-            design_id=stem,
-            title=title,
+            design_id=meta.get("design_id", f.stem),
+            title=meta.get("title", f.stem),
             status=status,
-            body=content,
-            opportunity_ref=None,
+            body=content[header.body_start :].lstrip("\n") if header.body_start else content,
+            opportunity_ref=meta.get("opportunity_ref") or None,
+            review_summary=meta.get("review_summary") or None,
+            tasklist_ref=meta.get("tasklist_ref") or None,
         )
 
     def get_prompt_placeholders(self) -> dict[str, str]:

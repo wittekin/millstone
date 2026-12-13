@@ -902,6 +902,60 @@ class TestFileDesignProviderLegacyFormat:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("status", ["approved (Mark, 2026-12-12)", "draft"])
+@pytest.mark.parametrize("suffix", ["", "\n---\nMore examples"])
+def test_missing_design_divider_is_unreviewed(tmp_path, capsys, status, suffix):
+    from millstone.artifact_providers.file import FileDesignProvider
+    from millstone.artifacts.models import DesignStatus
+
+    path = tmp_path / "lesson.md"
+    text = (
+        f"# Design: Lesson\n\n- **design_id**: lesson\n- **status**: {status}\n\n"
+        "## Examples\nStatus: approved\n- **status**: approved\n" + suffix
+    )
+    path.write_text(text)
+    provider = FileDesignProvider(tmp_path)
+    assert provider.get_design("lesson").status == DesignStatus.draft
+    warning = capsys.readouterr().out
+    assert "lesson.md" in warning and "---" in warning and "unreviewed" in warning
+    with pytest.raises(ValueError, match="---"):
+        provider.update_design_status("lesson", DesignStatus.approved)
+    assert path.read_text() == text
+
+
+@pytest.mark.parametrize(
+    "header", ["- **status**: draft\n---", "Created: 2026-12-12\nStatus: draft"]
+)
+def test_design_status_examples_are_read_only(tmp_path, header):
+    from millstone.artifact_providers.file import FileDesignProvider
+    from millstone.artifacts.models import DesignStatus
+
+    path = tmp_path / "lesson.md"
+    body = "\n\n## Examples\nStatus: approved\n- **status**: approved\n---\n"
+    text = f"# Design: Lesson\n\n{header}{body}"
+    raw = (text.replace("\n", "\r\n", 3)).encode("utf-8-sig")
+    path.write_bytes(raw)
+    provider = FileDesignProvider(tmp_path)
+    assert provider.get_design("lesson").status == DesignStatus.draft
+    provider.update_design_status("lesson", DesignStatus.reviewed)
+    assert path.read_bytes() == raw.replace(b"draft", b"reviewed", 1)
+    assert provider.get_design("lesson").status == DesignStatus.reviewed
+
+
+def test_body_only_status_is_not_a_header(tmp_path):
+    from millstone.artifact_providers.file import FileDesignProvider
+    from millstone.artifacts.models import DesignStatus
+
+    path = tmp_path / "lesson.md"
+    text = "# Design: Lesson\n\nExample output\nStatus: approved\n"
+    path.write_text(text)
+    provider = FileDesignProvider(tmp_path)
+    assert provider.get_design("lesson").status == DesignStatus.draft
+    with pytest.raises(ValueError, match="no status"):
+        provider.update_design_status("lesson", DesignStatus.reviewed)
+    assert path.read_text() == text
+
+
 class TestFileDesignProviderGetDesign:
     """get_design(id) resolves by filename stem."""
 
