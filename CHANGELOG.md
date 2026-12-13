@@ -6,6 +6,17 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+## [0.6.36] - 2026-12-12
+
+### Added
+
+- Configure `verification_command` and `verification_timeout` to run a trusted host command before each code review. Failed checks block approval. Reviewers and builders revising a rejected change receive the result and output tail, including on resume.
+
+### Fixed
+
+- Preserve the failure summary and exit code when Windows redirects output to a legacy encoding.
+- Keep inline task context separate from explicit `<!-- context: path -->` file references in tk and Markdown backlogs.
+
 ## [0.6.35] - 2026-12-12
 
 ### Fixed

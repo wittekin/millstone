@@ -206,7 +206,7 @@ class TkTasklistProvider(TasklistProviderBase):
             risk=metadata["risk"],
             tests=metadata["tests"],
             criteria=metadata["criteria"],
-            context=metadata["context_file"] or metadata["context"],
+            context=metadata["context"],
             acceptance_criteria=acceptance,
             raw=ticket.body.strip() or None,
             dependency_ids=sorted(ticket.values("deps")),

@@ -129,6 +129,8 @@ DEFAULT_CONFIG = {
     "retry_on_empty_response": True,  # Retry when agent returns empty/malformed response
     "auto_rollback": False,  # Auto-revert commits when eval regresses beyond threshold
     "on_eval_regression": "prompt",  # prompt|rollback|ignore policy for post-commit eval regressions
+    "verification_command": None,  # Trusted argv, run before each implementation review
+    "verification_timeout": 600,
     "eval_scripts": [],  # Custom eval scripts to run (e.g., ["mypy .", "ruff check ."])
     # Parallel/worktree execution (worktree-based isolated task execution).
     # Flat keys are required because load_config() only reads known top-level keys.

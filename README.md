@@ -71,6 +71,37 @@ The default `file` provider reads `.millstone/tasklist.md` and starts with the f
 
 Use `millstone --migrate-tasklist backlog.md` to convert an existing local backlog into this checklist format.
 
+Use `- Context: ...` for inline guidance such as paths, contracts and design references.
+To include a file in the tasklist builder prompt, add a separate
+`<!-- context: docs/example.md -->` annotation to the task.
+
+## Run a project check before review
+
+When an agent sandbox cannot run a required check, configure Millstone to run it
+from the checkout after each builder pass that reaches code review. Add these
+top-level keys to `.millstone/config.toml` in a trusted project.
+
+```toml
+verification_command = ["bash", ".millstone/remote-check.sh", "all"]
+verification_timeout = 600
+```
+
+On Windows, if `bash` starts WSL and the check needs Git Bash, use
+`"C:/Program Files/Git/bin/bash.exe"` as the first argument.
+
+Millstone runs the argument list directly with the host user's permissions and
+environment, outside both agent sandboxes. Use a trusted, noninteractive runner.
+Keep credentials out of arguments and output. The command and the last 8 KiB of
+combined stdout and stderr can appear in prompts, logs and saved feedback.
+Remote checks must test the current working changes and return a nonzero exit code
+if verification fails. In parallel mode the runner must be available in each worktree.
+
+The reviewer gets the current result. When a revision is needed, the builder
+gets that evidence with the feedback, including on `--continue`. Each revised
+candidate gets a new check. A nonzero exit, launch error or timeout blocks
+approval. If the check changes the candidate, Millstone stops before review.
+This optional check is independent of the post-approval and post-commit evals.
+
 ## Choose a workflow
 
 | I want to… | Command |

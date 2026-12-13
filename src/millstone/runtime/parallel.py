@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import signal
 import subprocess
@@ -513,6 +514,18 @@ class ParallelOrchestrator:
             "--cli",
             self.orch._cli_default,
         ]
+        if self.orch.verification:
+            cmd.extend(
+                [
+                    "--worker-verification",
+                    json.dumps(
+                        {
+                            "verification_command": self.orch.verification.command,
+                            "verification_timeout": self.orch.verification.timeout,
+                        }
+                    ),
+                ]
+            )
         if self.orch.no_tasklist_edits:
             cmd.append("--no-tasklist-edits")
         if self.orch._cli_builder:
